@@ -26,7 +26,8 @@ win11-custom/
 ├─ autounattend.xml       файл автовстановлення
 ├─ mypanel/               ← покладіть сюди зібрану MyPanel (MyPanel.exe + файли)
 ├─ icons-src/             вихідні SVG іконок (з них зібрано payload/icons)
-├─ tools/                 build_icons.sh — перезібрати .ico після зміни іконок
+├─ wallpapers-src/        вихідні SVG шпалер
+├─ tools/                 build_icons.sh / build_wallpapers.sh — перезібрати іконки й шпалери
 └─ payload/               → на ПК стане C:\Setup
    ├─ config.json         ← ВСІ налаштування тут
    ├─ specialize.ps1
@@ -35,7 +36,7 @@ win11-custom/
    ├─ apply-icons.ps1     ставить іконки (можна запускати повторно)
    ├─ icons/              ← 24 іконки .ico (папки, диски, «Цей ПК», кошик, типи файлів)
    ├─ nilesoft/shell.nss  ← вигляд і пункти контекстного меню
-   ├─ theme/              ← wallpaper-dark.jpg і wallpaper-light.jpg (шпалери для темної й світлої теми)
+   ├─ theme/              шпалери «Північне сяйво» 4K: wallpaper-dark.jpg і wallpaper-light.jpg (можна замінити своїми)
    ├─ drivers/            ← драйвери (.inf), особливо мережа / Wi-Fi
    ├─ fonts/              ← шрифти (.ttf/.otf)
    ├─ cursors/            ← ваш набір курсорів (install.inf або Arrow.cur, Hand.cur, Wait.ani…)
@@ -51,7 +52,7 @@ win11-custom/
 
 1. Завантажте офіційний ISO Windows 11: microsoft.com/software-download/windows11.
 2. Покладіть MyPanel у `mypanel\` (головний файл має називатися `MyPanel.exe`, або змініть шлях у `config.json`).
-3. Відредагуйте `payload\config.json` (див. нижче). За бажанням покладіть шпалери `payload\theme\wallpaper-dark.jpg` і `wallpaper-light.jpg` (без них — стандартні шпалери Windows 11).
+3. Відредагуйте `payload\config.json` (див. нижче). Шпалери «Північне сяйво» вже лежать у `payload\theme\` (`wallpaper-dark.jpg`, `wallpaper-light.jpg`); щоб поставити свої, замініть ці файли.
 4. Зберіть:
 
 **Варіант 1 — флешка (найпростіше):**
