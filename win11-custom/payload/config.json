@@ -82,9 +82,7 @@
     "Printing-Foundation-InternetPrinting-Client"
   ],
 
-  "enableFeatures": [
-    "NetFx3"
-  ],
+  "enableFeatures": [],
 
   "services": {
     "DiagTrack": "Disabled",
