@@ -90,6 +90,10 @@ New-Item -ItemType Directory "$oem\Setup" -Force | Out-Null
 Copy-Item "$PSScriptRoot\payload\*" "$oem\Setup" -Recurse -Force
 Get-ChildItem "$oem\Setup" -Recurse -Filter '.gitkeep' | Remove-Item -Force
 
+# .NET 3.5 source (sources\sxs of the ISO), so NetFx3 installs without internet.
+$sxs = Join-Path $target 'sources\sxs'
+if (Test-Path $sxs) { Copy-Item $sxs "$oem\Setup\sxs" -Recurse -Force }
+
 # Quick sanity check: the config must parse, or every step of the install would fail.
 Get-Content "$oem\Setup\config.json" -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null
 

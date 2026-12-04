@@ -32,8 +32,13 @@ win11-custom/
    ├─ common.ps1
    ├─ nilesoft/shell.nss  ← вигляд і пункти контекстного меню
    ├─ theme/              ← wallpaper.jpg (шпалери)
+   ├─ drivers/            ← драйвери (.inf), особливо мережа / Wi-Fi
+   ├─ fonts/              ← шрифти (.ttf/.otf)
    └─ apps/               ← свої інсталятори (.msi/.exe), якщо треба
 ```
+
+**Повний список того, що можна видалити й додати (програми, компоненти, служби, ігрові бібліотеки,
+лаунчери, програми для вигляду) — у [COMPONENTS.md](COMPONENTS.md).**
 
 ## Як зібрати
 
@@ -75,6 +80,10 @@ Set-ExecutionPolicy -Scope Process Bypass
 | `privacy`, `ai` | телеметрія, рекламний ID, «рекомендації», Bing, Copilot, Recall |
 | `removeOneDrive`, `disableWidgets` | OneDrive, віджети |
 | `removeApps` | які вбудовані програми видалити (видаліть рядок, щоб залишити програму) |
+| `removeCapabilities`, `disableFeatures` | системні компоненти Windows, які прибрати (IE, PowerShell 2.0, рукописний ввід формул…) |
+| `enableFeatures` | що увімкнути: .NET 3.5 (з ISO, без інтернету) і DirectPlay для старих ігор |
+| `services` | служби: `Disabled` / `Manual` / `Automatic` |
+| `edge` | Edge залишається, але без фонової роботи, бічної панелі, Copilot і «покупок» |
 | `gaming` | `keepXbox` (залиште `true` для Game Pass), Game Mode, HAGS, Game DVR, миша, схема живлення, `disableVbs` |
 | `look` | темна тема, колір акценту `#RRGGBB`, прозорість, панель завдань зліва/по центру, класичне меню, шпалери |
 | `explorer` | відкривати «Цей ПК», розширення файлів, приховані файли, компактний вигляд, «Останні» |

@@ -101,6 +101,88 @@ if ($cfg.gaming.disableGameDvrRecording) {
     Set-Reg "$POL\Windows\GameDVR" 'AllowGameDVR' 0
 }
 
+# ---------------------------------------------------------------- Windows capabilities (optional parts)
+if ($cfg.removeCapabilities) {
+    Write-Log 'Removing capabilities'
+    $caps = Get-WindowsCapability -Online | Where-Object State -EQ 'Installed'
+    foreach ($prefix in $cfg.removeCapabilities) {
+        $caps | Where-Object Name -Like "$prefix*" | ForEach-Object {
+            try {
+                Remove-WindowsCapability -Online -Name $_.Name -ErrorAction Stop | Out-Null
+                Write-Log "  - $($_.Name)"
+            } catch { Write-Log "  ! $($_.Name) : $($_.Exception.Message)" }
+        }
+    }
+}
+
+# ---------------------------------------------------------------- optional features
+foreach ($f in $cfg.disableFeatures) {
+    $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
+    if ($feat -and $feat.State -eq 'Enabled') {
+        Disable-WindowsOptionalFeature -Online -FeatureName $f -NoRestart -ErrorAction SilentlyContinue | Out-Null
+        Write-Log "  feature off: $f"
+    }
+}
+foreach ($f in $cfg.enableFeatures) {
+    $feat = Get-WindowsOptionalFeature -Online -FeatureName $f -ErrorAction SilentlyContinue
+    if (-not $feat -or $feat.State -eq 'Enabled') { continue }
+    try {
+        $sxs = Join-Path $SetupRoot 'sxs'
+        if ($f -eq 'NetFx3' -and (Test-Path $sxs)) {
+            # .NET 3.5 comes from the ISO's sources\sxs (copied by Build-ISO.ps1): no internet needed.
+            Enable-WindowsOptionalFeature -Online -FeatureName $f -All -Source $sxs -LimitAccess -NoRestart -ErrorAction Stop | Out-Null
+        } else {
+            Enable-WindowsOptionalFeature -Online -FeatureName $f -All -NoRestart -ErrorAction Stop | Out-Null
+        }
+        Write-Log "  feature on: $f"
+    } catch { Write-Log "  ! feature $f : $($_.Exception.Message)" }
+}
+
+# ---------------------------------------------------------------- services
+if ($cfg.services) {
+    Write-Log 'Services'
+    $startType = @{ Disabled = 4; Manual = 3; Automatic = 2 }
+    foreach ($p in $cfg.services.PSObject.Properties) {
+        $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$($p.Name)"
+        if (-not (Test-Path $key)) { continue }
+        if (-not $startType.ContainsKey($p.Value)) { Write-Log "  ! $($p.Name): unknown start type '$($p.Value)'"; continue }
+        Set-Reg $key 'Start' $startType[$p.Value]
+        Write-Log "  $($p.Name) -> $($p.Value)"
+    }
+}
+
+# ---------------------------------------------------------------- Microsoft Edge (kept, but quiet)
+$EDGE = "$POL\Edge"
+if ($cfg.edge.disableStartupBoost)     { Set-Reg $EDGE 'StartupBoostEnabled' 0 }
+if ($cfg.edge.disableBackgroundMode)   { Set-Reg $EDGE 'BackgroundModeEnabled' 0 }
+if ($cfg.edge.disableSidebarAndCopilot) {
+    Set-Reg $EDGE 'HubsSidebarEnabled' 0
+    Set-Reg $EDGE 'CopilotCDPPageContext' 0
+}
+if ($cfg.edge.disableShoppingAndRewards) {
+    Set-Reg $EDGE 'EdgeShoppingAssistantEnabled' 0
+    Set-Reg $EDGE 'ShowMicrosoftRewards' 0
+    Set-Reg $EDGE 'PersonalizationReportingEnabled' 0
+}
+if ($cfg.edge.hideFirstRunExperience)  { Set-Reg $EDGE 'HideFirstRunExperience' 1 }
+
+# ---------------------------------------------------------------- drivers (payload\drivers)
+$drv = Join-Path $SetupRoot 'drivers'
+if (Get-ChildItem $drv -Recurse -Filter *.inf -ErrorAction SilentlyContinue) {
+    Write-Log 'Installing drivers from C:\Setup\drivers'
+    pnputil.exe /add-driver "$drv\*.inf" /subdirs /install 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Log "  $_" }
+}
+
+# ---------------------------------------------------------------- fonts (payload\fonts)
+$fontKey = "$HKLM\Microsoft\Windows NT\CurrentVersion\Fonts"
+Get-ChildItem (Join-Path $SetupRoot 'fonts') -File -Include *.ttf, *.otf, *.ttc -Recurse -ErrorAction SilentlyContinue |
+    ForEach-Object {
+        Copy-Item $_.FullName "$env:windir\Fonts\$($_.Name)" -Force
+        $kind = if ($_.Extension -eq '.otf') { 'OpenType' } else { 'TrueType' }
+        Set-Reg $fontKey "$($_.BaseName) ($kind)" $_.Name 'String'
+        Write-Log "  font: $($_.Name)"
+    }
+
 # ---------------------------------------------------------------- Default user profile
 Write-Log 'Configuring the Default user profile'
 $hive = 'HKU\DefUser'

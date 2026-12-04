@@ -44,6 +44,44 @@
     "MSTeams"
   ],
 
+  "removeCapabilities": [
+    "Browser.InternetExplorer",
+    "MathRecognizer",
+    "App.StepsRecorder",
+    "Microsoft.Windows.PowerShell.ISE",
+    "Microsoft.Wallpapers.Extended"
+  ],
+
+  "disableFeatures": [
+    "MicrosoftWindowsPowerShellV2Root",
+    "MicrosoftWindowsPowerShellV2",
+    "WorkFolders-Client",
+    "Recall"
+  ],
+
+  "enableFeatures": [
+    "NetFx3",
+    "LegacyComponents",
+    "DirectPlay"
+  ],
+
+  "services": {
+    "DiagTrack": "Disabled",
+    "dmwappushservice": "Disabled",
+    "RetailDemo": "Disabled",
+    "MapsBroker": "Manual",
+    "Fax": "Disabled",
+    "WpcMonSvc": "Manual"
+  },
+
+  "edge": {
+    "disableStartupBoost": true,
+    "disableBackgroundMode": true,
+    "disableSidebarAndCopilot": true,
+    "disableShoppingAndRewards": true,
+    "hideFirstRunExperience": true
+  },
+
   "gaming": {
     "keepXbox": true,
     "gameMode": true,
