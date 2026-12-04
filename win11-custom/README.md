@@ -39,6 +39,7 @@ win11-custom/
    ├─ theme/              шпалери «Північне сяйво» 4K: wallpaper-dark.jpg і wallpaper-light.jpg (можна замінити своїми)
    ├─ drivers/            ← драйвери (.inf), особливо мережа / Wi-Fi
    ├─ fonts/              ← шрифти (.ttf/.otf)
+   ├─ sounds/             звукова схема (14 файлів .wav)
    ├─ cursors/            ← ваш набір курсорів (install.inf або Arrow.cur, Hand.cur, Wait.ani…)
    └─ apps/               ← свої інсталятори (.msi/.exe), якщо треба
 ```
@@ -129,6 +130,18 @@ Set-ExecutionPolicy -Scope Process Bypass
   поставила свої іконки на файли, запустіть від адміністратора:
   `powershell -ExecutionPolicy Bypass -File C:\Setup\apply-icons.ps1`
 - Макет теми: https://claude.ai/artifact/LoPikTGM8RMU7fZ9VSDfcZ
+
+## Інші зміни вигляду
+
+| Що | Де в config.json |
+|---|---|
+| **Екран блокування** зі шпалерами «Північне сяйво», вхід без розмиття фону, без «цікавих фактів» | `lockScreen` (`image`: `dark`, `light` або шлях до свого зображення) |
+| **«Завершити завдання»** у меню правого кліку по програмі на панелі завдань | `taskbar.endTaskOnRightClick` |
+| **Бічна панель провідника** без «Головна», «Галерея», «Мережа», «Linux», «OneDrive» | `explorer.hide…` |
+| **Ярлики** без стрілки й без приписки «— Ярлик» | `desktop` |
+| **Звукова схема «macOS Green»**: 14 власних м'яких звуків (сповіщення, помилка, попередження, підключення пристрою, очищення кошика, вхід…). Вибирається й у Панель керування → Звук → Звуки | `sounds`; самі звуки — `payload/sounds/`, перегенерувати: `python3 tools/make_sounds.py` |
+| **Windows Terminal**: схеми «macOS Green Dark / Light» (перемикаються разом з темою Windows), акрил, шрифт Cascadia Mono, курсор-риска; кольори й для старої консолі | `terminal` |
+| **Анімації й ефекти**: меню й мініатюри на панелі завдань з'являються швидше, ClearType, вміст вікна під час перетягування | `effects` |
 
 ## Вигляд провідника й інших компонентів
 

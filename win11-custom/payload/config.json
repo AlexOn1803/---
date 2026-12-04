@@ -153,7 +153,50 @@
     "showFileExtensions": true,
     "showHiddenFiles": false,
     "compactView": true,
-    "hideRecentInQuickAccess": true
+    "hideRecentInQuickAccess": true,
+    "hideHome": true,
+    "hideGallery": true,
+    "hideNetwork": true,
+    "hideLinux": true,
+    "hideOneDrive": true
+  },
+
+  "lockScreen": {
+    "_comment": "image: dark | light (the theme wallpapers) or a path to your own picture.",
+    "enabled": true,
+    "image": "dark",
+    "noBlurOnSignIn": true,
+    "noTipsAndFacts": true
+  },
+
+  "taskbar": {
+    "endTaskOnRightClick": true
+  },
+
+  "desktop": {
+    "noShortcutArrows": true,
+    "noShortcutSuffix": true
+  },
+
+  "sounds": {
+    "_comment": "Sound scheme from payload\\sounds (own synthesized sounds).",
+    "enabled": true,
+    "schemeName": "macOS Green"
+  },
+
+  "terminal": {
+    "_comment": "Windows Terminal: 'macOS Green' colour schemes (dark/light follow Windows), acrylic, font. An existing settings.json is merged, not replaced.",
+    "enabled": true,
+    "font": "Cascadia Mono",
+    "fontSize": 11,
+    "opacity": 88
+  },
+
+  "effects": {
+    "_comment": "Snappier menus and hover previews; ClearType; window contents while dragging.",
+    "enabled": true,
+    "menuShowDelayMs": 100,
+    "hoverTimeMs": 200
   },
 
   "mypanel": {

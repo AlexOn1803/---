@@ -10,4 +10,6 @@ src, out = Path(sys.argv[1]), Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 for png in sorted(src.glob('*.png')):
     Image.open(png).convert('RGBA').save(out / (png.stem + '.ico'), sizes=SIZES)
+# blank.ico: fully transparent, replaces the shortcut arrow overlay
+Image.new('RGBA', (256, 256), (0, 0, 0, 0)).save(out / 'blank.ico', sizes=[(16, 16), (32, 32), (48, 48), (256, 256)])
 print(f'{len(list(out.glob("*.ico")))} .ico files in {out}')

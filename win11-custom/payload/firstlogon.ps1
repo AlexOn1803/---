@@ -87,6 +87,9 @@ VisualStyleVersion=10
 [MasterThemeSelector]
 MTSM=RJSPBS
 
+[Sounds]
+SchemeName=$(if ($cfg.sounds.enabled) { 'MacGreen' } else { '' })
+
 $selColors
 "@ | Set-Content -Path $file -Encoding Unicode
     $themes[$v.Mode] = @{ File = $file; Wallpaper = $wp }
@@ -257,6 +260,180 @@ if ((Test-Path "$nsDir\shell.exe") -and (Test-Path $nsCfg)) {
     # Start-Process without -Wait: if Shell shows a message box it must not block the script.
     Start-Process "$nsDir\shell.exe" -ArgumentList '-register', '-treat', '-silent'
     Start-Sleep -Seconds 5
+}
+
+# ---------------------------------------------------------------- lock screen and sign-in
+$LS = $cfg.lockScreen
+if ($LS.enabled) {
+    $img = switch ($LS.image) { 'dark' { $themes['dark'].Wallpaper } 'light' { $themes['light'].Wallpaper } default { $LS.image } }
+    if ($img -and (Test-Path $img)) {
+        $lockDir = Join-Path $env:windir 'Web\Screen\MacGreen'
+        New-Item -ItemType Directory $lockDir -Force | Out-Null
+        $lock = Join-Path $lockDir ('lock' + [IO.Path]::GetExtension($img))
+        Copy-Item $img $lock -Force
+        $CSP = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\PersonalizationCSP'
+        Set-Reg $CSP 'LockScreenImagePath'   $lock 'String'
+        Set-Reg $CSP 'LockScreenImageUrl'    $lock 'String'
+        Set-Reg $CSP 'LockScreenImageStatus' 1
+        Write-Log "Lock screen: $lock"
+    }
+    if ($LS.noBlurOnSignIn) {
+        Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DisableAcrylicBackgroundOnLogon' 1
+    }
+    if ($LS.noTipsAndFacts) {
+        $cdm = "$CV\ContentDeliveryManager"
+        Set-Reg $cdm 'RotatingLockScreenEnabled' 0
+        Set-Reg $cdm 'RotatingLockScreenOverlayEnabled' 0
+        Set-Reg $cdm 'SubscribedContent-338387Enabled' 0
+        Set-Reg "$CV\Lock Screen" 'SlideshowEnabled' 0
+    }
+}
+
+# ---------------------------------------------------------------- taskbar: "End task" on right click
+if ($cfg.taskbar.endTaskOnRightClick) {
+    Set-Reg "$ADV\TaskbarDeveloperSettings" 'TaskbarEndTask' 1
+}
+
+# ---------------------------------------------------------------- Explorer navigation pane
+$EX = $cfg.explorer
+$navItems = @{
+    hideHome     = '{f874310e-b6b7-47dc-bc84-b9e6b38f5903}'
+    hideGallery  = '{e88865ea-0e1c-4e20-9aa6-edcd0212c87c}'
+    hideNetwork  = '{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}'
+    hideLinux    = '{B2B4A4D1-2754-4140-A2EB-9A76D9D7CDC6}'
+    hideOneDrive = '{018D5C66-4533-4307-9B53-224DE2ED1FE6}'
+}
+foreach ($k in $navItems.Keys) {
+    if ($EX.$k) {
+        Set-Reg "HKCU:\Software\Classes\CLSID\$($navItems[$k])" 'System.IsPinnedToNameSpaceTree' 0
+        Write-Log "Navigation pane: $k"
+    }
+}
+
+# ---------------------------------------------------------------- shortcuts: no arrow, no " - Shortcut"
+if ($cfg.desktop.noShortcutArrows) {
+    $blank = Join-Path $env:windir 'Resources\Icons\MacGreen\blank.ico'
+    New-Item -ItemType Directory (Split-Path $blank) -Force | Out-Null
+    Copy-Item (Join-Path $SetupRoot 'icons\blank.ico') $blank -Force
+    Set-Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Shell Icons' '29' "$blank,0" 'String'
+    Write-Log 'Shortcut arrows removed'
+}
+if ($cfg.desktop.noShortcutSuffix) {
+    Set-Reg "$CV\Explorer\NamingTemplates" 'ShortcutNameTemplate' '"%s.lnk"' 'String'
+}
+
+# ---------------------------------------------------------------- sound scheme (payload\sounds)
+$SN = $cfg.sounds
+$sndSrc = Join-Path $SetupRoot 'sounds'
+if ($SN.enabled -and (Test-Path $sndSrc)) {
+    $sndDir = Join-Path $env:windir 'Media\MacGreen'
+    New-Item -ItemType Directory $sndDir -Force | Out-Null
+    Copy-Item "$sndSrc\*.wav" $sndDir -Force
+    $key = 'MacGreen'
+    Set-Reg "HKCU:\AppEvents\Schemes\Names\$key" '' $SN.schemeName 'String'
+    # event (app\event) -> file
+    $map = [ordered]@{
+        '.Default\.Default'                = 'default'
+        '.Default\Notification.Default'    = 'notification'
+        '.Default\SystemNotification'      = 'notification'
+        '.Default\SystemAsterisk'          = 'info'
+        '.Default\SystemExclamation'       = 'warning'
+        '.Default\SystemHand'              = 'error'
+        '.Default\CriticalBatteryAlarm'    = 'battery-low'
+        '.Default\LowBatteryAlarm'         = 'battery-low'
+        '.Default\DeviceConnect'           = 'device-connect'
+        '.Default\DeviceDisconnect'        = 'device-disconnect'
+        '.Default\DeviceFail'              = 'device-fail'
+        '.Default\Notification.Reminder'   = 'reminder'
+        '.Default\Notification.IM'         = 'notification'
+        '.Default\Notification.Mail'       = 'notification'
+        '.Default\WindowsLogon'            = 'logon'
+        '.Default\WindowsLogoff'           = 'logoff'
+        '.Default\WindowsUnlock'           = 'unlock'
+        'Explorer\EmptyRecycleBin'         = 'empty-bin'
+    }
+    foreach ($ev in $map.Keys) {
+        $file = Join-Path $sndDir "$($map[$ev]).wav"
+        $evKey = "HKCU:\AppEvents\Schemes\Apps\$ev"
+        Set-Reg "$evKey\$key"     '' $file 'String'
+        Set-Reg "$evKey\.Current" '' $file 'String'
+    }
+    Set-Reg 'HKCU:\AppEvents\Schemes' '' $key 'String'
+    Write-Log "Sound scheme '$($SN.schemeName)'"
+}
+
+# ---------------------------------------------------------------- Windows Terminal colour schemes
+$TM = $cfg.terminal
+if ($TM.enabled) {
+    $schemes = @(
+        [ordered]@{ name = 'macOS Green Dark'; background = '#0D1712'; foreground = '#DFE9E2'; cursorColor = '#3DDC84'; selectionBackground = '#1E8449'
+            black = '#1C1C1E'; red = '#FF6961'; green = '#30D158'; yellow = '#FFD60A'; blue = '#64AAFF'; purple = '#BF5AF2'; cyan = '#5AD8C4'; white = '#D1D1D6'
+            brightBlack = '#6E6E73'; brightRed = '#FF8A80'; brightGreen = '#7FE0A0'; brightYellow = '#FFE57A'; brightBlue = '#8CC4FF'; brightPurple = '#DA8FFF'; brightCyan = '#8EEEDD'; brightWhite = '#FFFFFF' },
+        [ordered]@{ name = 'macOS Green Light'; background = '#F6FBF8'; foreground = '#1C1C1E'; cursorColor = '#1E8449'; selectionBackground = '#BFE8CF'
+            black = '#1C1C1E'; red = '#D7372F'; green = '#1E8449'; yellow = '#A86A00'; blue = '#0A63C9'; purple = '#8E3FC9'; cyan = '#0E8A7D'; white = '#8E8E93'
+            brightBlack = '#6E6E73'; brightRed = '#FF3B30'; brightGreen = '#2FA866'; brightYellow = '#C98A00'; brightBlue = '#007AFF'; brightPurple = '#AF52DE'; brightCyan = '#30B0A0'; brightWhite = '#3A3A3C' }
+    )
+    $tmTheme = [ordered]@{ name = 'macOS Green'; window = [ordered]@{ applicationTheme = 'system'; useMica = $true }
+                           tab = [ordered]@{ background = 'terminalBackground'; unfocusedBackground = '#00000000' }
+                           tabRow = [ordered]@{ background = '#00000000'; unfocusedBackground = '#00000000' } }
+    $defaults = [ordered]@{
+        colorScheme = [ordered]@{ dark = 'macOS Green Dark'; light = 'macOS Green Light' }
+        font        = [ordered]@{ face = $TM.font; size = $TM.fontSize }
+        opacity     = [int]$TM.opacity
+        useAcrylic  = $true
+        cursorShape = 'bar'
+        padding     = '12'
+    }
+    $tmDir  = Join-Path $env:LOCALAPPDATA 'Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState'
+    $tmFile = Join-Path $tmDir 'settings.json'
+    try {
+        New-Item -ItemType Directory $tmDir -Force | Out-Null
+        if (Test-Path $tmFile) {
+            # Merge into the existing file (comments are stripped by the parser).
+            $raw = (Get-Content $tmFile -Raw -Encoding UTF8) -replace '(?m)^\s*//.*$', ''
+            $j = $raw | ConvertFrom-Json
+            $j | Add-Member -NotePropertyName schemes -NotePropertyValue (@($j.schemes | Where-Object { $_ -and $_.name -notlike 'macOS Green*' }) + $schemes) -Force
+            $j | Add-Member -NotePropertyName themes -NotePropertyValue (@($j.themes | Where-Object { $_ -and $_.name -ne 'macOS Green' }) + $tmTheme) -Force
+            $j | Add-Member -NotePropertyName theme -NotePropertyValue 'macOS Green' -Force
+            if (-not $j.profiles.defaults) { $j.profiles | Add-Member -NotePropertyName defaults -NotePropertyValue ([pscustomobject]@{}) -Force }
+            foreach ($k in $defaults.Keys) { $j.profiles.defaults | Add-Member -NotePropertyName $k -NotePropertyValue $defaults[$k] -Force }
+        } else {
+            $j = [ordered]@{
+                '$schema' = 'https://aka.ms/terminal-profiles-schema'
+                theme     = 'macOS Green'
+                themes    = @($tmTheme)
+                profiles  = [ordered]@{ defaults = $defaults; list = @() }
+                schemes   = $schemes
+            }
+        }
+        $j | ConvertTo-Json -Depth 12 | Set-Content $tmFile -Encoding UTF8
+        Write-Log "Windows Terminal: $tmFile"
+    } catch {
+        Write-Log "! Windows Terminal settings: $($_.Exception.Message)"
+    }
+    # Classic console windows (conhost) get the dark scheme's colours too.
+    $order = 'black', 'blue', 'green', 'cyan', 'red', 'purple', 'yellow', 'white',
+             'brightBlack', 'brightBlue', 'brightGreen', 'brightCyan', 'brightRed', 'brightPurple', 'brightYellow', 'brightWhite'
+    for ($i = 0; $i -lt 16; $i++) {
+        $hex = $schemes[0][$order[$i]].TrimStart('#')
+        $bgr = [Convert]::ToInt32($hex.Substring(4, 2) + $hex.Substring(2, 2) + $hex.Substring(0, 2), 16)
+        Set-Reg 'HKCU:\Console' ('ColorTable{0:D2}' -f $i) $bgr
+    }
+}
+
+# ---------------------------------------------------------------- animations and effects
+$FX = $cfg.effects
+if ($FX.enabled) {
+    $DESK = 'HKCU:\Control Panel\Desktop'
+    Set-Reg $DESK 'MenuShowDelay'    ([string]$FX.menuShowDelayMs) 'String'
+    Set-Reg 'HKCU:\Control Panel\Mouse' 'MouseHoverTime' ([string]$FX.hoverTimeMs) 'String'
+    Set-Reg $ADV  'ExtendedUIHoverTime' ([int]$FX.hoverTimeMs)            # taskbar thumbnails
+    Set-Reg $ADV  'TaskbarAnimations' 1
+    Set-Reg $DESK 'DragFullWindows' '1' 'String'                       # window contents while dragging
+    Set-Reg $DESK 'FontSmoothing'   '2' 'String'                       # ClearType
+    Set-Reg $DESK 'FontSmoothingType' 2
+    Set-Reg "$CV\Explorer\VisualEffects" 'VisualFXSetting' 0           # let Windows keep its animations on
+    Write-Log 'Effects: menus and hover previews faster'
 }
 
 # ---------------------------------------------------------------- icons (also runnable on its own later)
