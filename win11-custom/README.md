@@ -25,13 +25,17 @@ win11-custom/
 ├─ Build-ISO.ps1          збирає ISO або готує флешку
 ├─ autounattend.xml       файл автовстановлення
 ├─ mypanel/               ← покладіть сюди зібрану MyPanel (MyPanel.exe + файли)
+├─ icons-src/             вихідні SVG іконок (з них зібрано payload/icons)
+├─ tools/                 build_icons.sh — перезібрати .ico після зміни іконок
 └─ payload/               → на ПК стане C:\Setup
    ├─ config.json         ← ВСІ налаштування тут
    ├─ specialize.ps1
    ├─ firstlogon.ps1
    ├─ common.ps1
+   ├─ apply-icons.ps1     ставить іконки (можна запускати повторно)
+   ├─ icons/              ← 24 іконки .ico (папки, диски, «Цей ПК», кошик, типи файлів)
    ├─ nilesoft/shell.nss  ← вигляд і пункти контекстного меню
-   ├─ theme/              ← wallpaper.jpg (шпалери)
+   ├─ theme/              ← wallpaper-dark.jpg і wallpaper-light.jpg (шпалери для темної й світлої теми)
    ├─ drivers/            ← драйвери (.inf), особливо мережа / Wi-Fi
    ├─ fonts/              ← шрифти (.ttf/.otf)
    ├─ cursors/            ← ваш набір курсорів (install.inf або Arrow.cur, Hand.cur, Wait.ani…)
@@ -47,7 +51,7 @@ win11-custom/
 
 1. Завантажте офіційний ISO Windows 11: microsoft.com/software-download/windows11.
 2. Покладіть MyPanel у `mypanel\` (головний файл має називатися `MyPanel.exe`, або змініть шлях у `config.json`).
-3. Відредагуйте `payload\config.json` (див. нижче). За бажанням покладіть `payload\theme\wallpaper.jpg`.
+3. Відредагуйте `payload\config.json` (див. нижче). За бажанням покладіть шпалери `payload\theme\wallpaper-dark.jpg` і `wallpaper-light.jpg` (без них — стандартні шпалери Windows 11).
 4. Зберіть:
 
 **Варіант 1 — флешка (найпростіше):**
@@ -86,7 +90,8 @@ Set-ExecutionPolicy -Scope Process Bypass
 | `services` | служби: `Disabled` / `Manual` / `Automatic` |
 | `edge` | Edge залишається, але без фонової роботи, бічної панелі, Copilot і «покупок» |
 | `gaming` | `keepXbox` (залиште `true` для Game Pass), Game Mode, HAGS, Game DVR, миша, схема живлення, `disableVbs` |
-| `look` | темна тема, колір акценту `#RRGGBB`, прозорість, панель завдань зліва/по центру, класичне меню, шпалери |
+| `look` | тема «macOS Green»: `mode` (`dark` / `light` — яка ввімкнена після встановлення), колір акценту `#RRGGBB`, акцент на заголовках вікон, прозорість, панель завдань зліва/по центру, класичне меню, шпалери для кожного режиму |
+| `icons` | які іконки замінювати: папки, папки користувача, диски, значки робочого столу, типи файлів |
 | `cursors` | свій набір курсорів з `payload\cursors`: якщо є `install.inf` (так постачається більшість наборів), він встановлюється як є; інакше файли беруться за назвами `Arrow.cur`, `Hand.cur`, `IBeam.cur`, `Wait.ani`, `AppStarting.ani`, `No.cur`, `SizeAll.cur`, `SizeWE.cur`, `SizeNS.cur`, `SizeNWSE.cur`, `SizeNESW.cur`, `Crosshair.cur`, `Help.cur`, `NWPen.cur`, `UpArrow.cur`, `Pin.cur`, `Person.cur`. Яких немає — залишаються стандартні |
 | `explorer` | відкривати «Цей ПК», розширення файлів, приховані файли, компактний вигляд, «Останні» |
 | `mypanel` | шлях до exe, автозапуск, запуск від адміністратора, ярлик у «Пуск» |
@@ -109,6 +114,17 @@ Set-ExecutionPolicy -Scope Process Bypass
   Змініть його й натисніть **Ctrl + правий клік**, щоб перезавантажити меню.
   Документація: nilesoft.org/docs.
 - Якщо Nilesoft Shell не потрібен, приберіть його з `winget`: залишаться класичне меню й пункти з `contextMenu`.
+
+## Тема «macOS Green»: темна і світла
+
+- Встановлюються **дві теми Windows**: «macOS Green (темна)» і «macOS Green (світла)». Перемикати: Параметри → Персоналізація → Теми.
+  Після встановлення ввімкнена та, що вказана в `look.mode`.
+- Акцентний колір `#1E8449`, заголовки вікон нейтральні (як у macOS). Зміна теми **не скидає** ваші курсори та іконки.
+- Контекстне меню (Nilesoft Shell) саме перемикає кольори разом з темою Windows.
+- **Іконки** замінюються тільки через реєстр — системні файли не змінюються. Якщо програма, встановлена пізніше,
+  поставила свої іконки на файли, запустіть від адміністратора:
+  `powershell -ExecutionPolicy Bypass -File C:\Setup\apply-icons.ps1`
+- Макет теми: https://claude.ai/artifact/LoPikTGM8RMU7fZ9VSDfcZ
 
 ## Вигляд провідника й інших компонентів
 

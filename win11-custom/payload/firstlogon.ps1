@@ -16,26 +16,72 @@ if ($cfg.gaming.highPerformancePowerPlan) {
     powercfg.exe /setactive SCHEME_MIN | Out-Null
 }
 
-# ---------------------------------------------------------------- accent color / wallpaper
-if ($cfg.look.accentColor) {
-    Write-Log "Accent color $($cfg.look.accentColor)"
-    $abgr = ConvertTo-AbgrDword $cfg.look.accentColor
+# ---------------------------------------------------------------- theme: accent, dark + light .theme files, wallpaper
+$L = $cfg.look
+if ($L.accentColor) {
+    Write-Log "Accent color $($L.accentColor)"
+    $abgr = ConvertTo-AbgrDword $L.accentColor
     Set-Reg "$CV\Explorer\Accent" 'AccentColorMenu' $abgr
     Set-Reg "$CV\Explorer\Accent" 'StartColorMenu'  $abgr
-    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'AccentColor'        $abgr
-    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'ColorizationColor'  $abgr
-    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'ColorPrevalence'    1     # accent on title bars
+    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'AccentColor'       $abgr
+    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'ColorizationColor' $abgr
+    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'ColorPrevalence'   ([int][bool]$L.accentOnTitleBars)
     Set-Reg "$CV\Themes\Personalize" 'ColorPrevalence' 0                     # not on taskbar/Start
 }
-if ($cfg.look.wallpaper -and (Test-Path $cfg.look.wallpaper)) {
-    Write-Log "Wallpaper $($cfg.look.wallpaper)"
-    Add-Type -Namespace Win32 -Name Wall -MemberDefinition @'
+# Switching themes must not reset our cursors and desktop icons.
+Set-Reg "$CV\Themes" 'ThemeChangesMousePointers' 0
+Set-Reg "$CV\Themes" 'ThemeChangesDesktopIcons'  0
+
+$wpDir = Join-Path $env:windir 'Web\Wallpaper\MacGreen'
+New-Item -ItemType Directory $wpDir -Force | Out-Null
+$themeDir = Join-Path $env:windir 'Resources\Themes'
+$themes = @{}
+foreach ($v in @(
+        @{ Mode = 'dark';  Title = 'темна';  Src = $L.wallpaperDark;  Default = 'Web\Wallpaper\Windows\img19.jpg' },
+        @{ Mode = 'light'; Title = 'світла'; Src = $L.wallpaperLight; Default = 'Web\Wallpaper\Windows\img0.jpg' })) {
+    $wp = Join-Path $env:windir $v.Default
+    if ($v.Src -and (Test-Path $v.Src)) {
+        $wp = Join-Path $wpDir ("$($v.Mode)" + [IO.Path]::GetExtension($v.Src))
+        Copy-Item $v.Src $wp -Force
+    }
+    $sys = if ($v.Mode -eq 'dark') { 'Dark' } else { 'Light' }
+    $argb = '0XC4' + $L.accentColor.TrimStart('#').ToUpper()
+    $file = Join-Path $themeDir ("MacGreen-$($v.Mode).theme")
+    @"
+[Theme]
+DisplayName=$($L.themeName) ($($v.Title))
+
+[Control Panel\Desktop]
+Wallpaper=$wp
+TileWallpaper=0
+WallpaperStyle=10
+
+[VisualStyles]
+Path=%SystemRoot%\resources\Themes\Aero\Aero.msstyles
+ColorStyle=NormalColor
+Size=NormalSize
+AutoColorization=0
+ColorizationColor=$argb
+SystemMode=$sys
+AppMode=$sys
+VisualStyleVersion=10
+
+[MasterThemeSelector]
+MTSM=RJSPBS
+"@ | Set-Content -Path $file -Encoding Unicode
+    $themes[$v.Mode] = @{ File = $file; Wallpaper = $wp }
+    Write-Log "Theme file: $file"
+}
+
+$active = $themes[$(if ($L.mode -eq 'light') { 'light' } else { 'dark' })]
+Set-Reg "$CV\Themes" 'CurrentTheme' $active.File 'String'
+Write-Log "Wallpaper $($active.Wallpaper)"
+Add-Type -Namespace Win32 -Name Wall -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)]
 public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
 '@
-    # SPI_SETDESKWALLPAPER = 0x14, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
-    [Win32.Wall]::SystemParametersInfo(0x14, 0, $cfg.look.wallpaper, 3) | Out-Null
-}
+# SPI_SETDESKWALLPAPER = 0x14, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
+[Win32.Wall]::SystemParametersInfo(0x14, 0, $active.Wallpaper, 3) | Out-Null
 
 # ---------------------------------------------------------------- own cursor set (payload\cursors)
 $curSrc = Join-Path $SetupRoot 'cursors'
@@ -191,6 +237,11 @@ if ((Test-Path "$nsDir\shell.exe") -and (Test-Path $nsCfg)) {
     # Start-Process without -Wait: if Shell shows a message box it must not block the script.
     Start-Process "$nsDir\shell.exe" -ArgumentList '-register', '-treat', '-silent'
     Start-Sleep -Seconds 5
+}
+
+# ---------------------------------------------------------------- icons (also runnable on its own later)
+if ($cfg.icons.enabled) {
+    & (Join-Path $SetupRoot 'apply-icons.ps1') -NoRestart
 }
 
 # ---------------------------------------------------------------- restart Explorer

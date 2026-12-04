@@ -11,45 +11,52 @@ settings
 	tip.enabled = true
 }
 
-// ------------------------------------------------------------------ look
+// ------------------------------------------------------------------ look: "macOS Green"
+// Follows the Windows mode: dark colours when Windows is dark, light ones when it is light.
+// sys.dark is true in dark mode. The accent (selected item) is #1E8449, as in config.json.
 theme
 {
 	name = "modern"
-	dark = true
+	dark = sys.dark
 	view = view.compact
 
 	background
 	{
-		color = #1a1b26
-		opacity = 85
+		color = sys.dark ? #2c2c2f : #f8f8fa
+		opacity = sys.dark ? 86 : 90
 		effect = 3            // 0 none, 1 transparent, 2 blur, 3 acrylic, 4 mica
 	}
 	border
 	{
 		enabled = true
 		size = 1
-		color = #7aa2f7
-		opacity = 60
+		color = sys.dark ? #48484c : #d4d4d8
 		radius = 3            // 0..3: rounded corners
+	}
+	shadow
+	{
+		enabled = true
+		size = 10
+		opacity = sys.dark ? 40 : 18
 	}
 	item
 	{
 		radius = 3
 		text
 		{
-			normal = #c0caf5
+			normal = sys.dark ? #ececec : #1c1c1e
 			select = #ffffff
-			normal.disabled = #565f89
-			select.disabled = #565f89
+			normal.disabled = sys.dark ? #6e6e73 : #a1a1a6
+			select.disabled = #d0e8d9
 		}
 		back
 		{
-			select = #2f3549
+			select = #1e8449
 		}
 	}
 	separator
 	{
-		color = #3b4261
+		color = sys.dark ? #48484a : #d1d1d6
 	}
 	font
 	{

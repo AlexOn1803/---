@@ -228,9 +228,9 @@ try {
 
     # ---- look
     $PERS = "$CV\Themes\Personalize"
-    $dark = [int](-not $cfg.look.darkMode)
-    Set-Reg $PERS 'AppsUseLightTheme'   $dark
-    Set-Reg $PERS 'SystemUsesLightTheme' $dark
+    $light = [int]($cfg.look.mode -eq 'light')
+    Set-Reg $PERS 'AppsUseLightTheme'    $light
+    Set-Reg $PERS 'SystemUsesLightTheme' $light
     Set-Reg $PERS 'EnableTransparency'  ([int][bool]$cfg.look.transparency)
     Set-Reg $ADV  'TaskbarAl'           ([int](-not $cfg.look.taskbarAlignLeft))
     if ($cfg.look.hideTaskView) { Set-Reg $ADV 'ShowTaskViewButton' 0 }

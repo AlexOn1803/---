@@ -117,14 +117,28 @@
   },
 
   "look": {
-    "darkMode": true,
-    "accentColor": "#7AA2F7",
+    "_comment": "Theme 'macOS Green': dark and light. mode = which one is on after install; both are installed as Windows themes (Settings > Personalization > Themes) to switch any time.",
+    "mode": "dark",
+    "accentColor": "#1E8449",
+    "accentOnTitleBars": false,
     "transparency": true,
     "taskbarAlignLeft": false,
     "hideTaskView": true,
     "searchAsIcon": true,
     "classicContextMenu": true,
-    "wallpaper": "C:\\Setup\\theme\\wallpaper.jpg"
+    "themeName": "macOS Green",
+    "wallpaperDark": "C:\\Setup\\theme\\wallpaper-dark.jpg",
+    "wallpaperLight": "C:\\Setup\\theme\\wallpaper-light.jpg"
+  },
+
+  "icons": {
+    "_comment": "Icon set from payload\\icons, applied only through the registry (no system files changed). Re-run C:\\Setup\\apply-icons.ps1 as administrator after installing programs that change file-type icons.",
+    "enabled": true,
+    "folders": true,
+    "specialFolders": true,
+    "drives": true,
+    "desktopIcons": true,
+    "fileTypes": true
   },
 
   "cursors": {
