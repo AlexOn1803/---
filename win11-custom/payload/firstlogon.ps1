@@ -32,6 +32,24 @@ if ($L.accentColor) {
 Set-Reg "$CV\Themes" 'ThemeChangesMousePointers' 0
 Set-Reg "$CV\Themes" 'ThemeChangesDesktopIcons'  0
 
+# Selection / link colour of classic windows (Control Panel, Properties, regedit, Notepad...).
+# Stored as "R G B" in HKCU\Control Panel\Colors and written into both .theme files,
+# so switching between the dark and light theme keeps it.
+$selColors = ''
+if ($L.classicSelectionColor) {
+    $h = $L.classicSelectionColor.TrimStart('#')
+    $rgb = '{0} {1} {2}' -f [Convert]::ToInt32($h.Substring(0, 2), 16), [Convert]::ToInt32($h.Substring(2, 2), 16), [Convert]::ToInt32($h.Substring(4, 2), 16)
+    $selColors = "[Control Panel\Colors]`r`nHilight=$rgb`r`nHilightText=255 255 255`r`nHotTrackingColor=$rgb`r`nMenuHilight=$rgb`r`n"
+    foreach ($n in 'Hilight', 'HotTrackingColor', 'MenuHilight') { Set-Reg 'HKCU:\Control Panel\Colors' $n $rgb 'String' }
+    Set-Reg 'HKCU:\Control Panel\Colors' 'HilightText' '255 255 255' 'String'
+    # Apply now as well (the registry alone takes effect at the next sign-in).
+    Add-Type -Namespace Win32 -Name SysColor -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetSysColors(int n, int[] elements, int[] colors);'
+    $bgr = [Convert]::ToInt32($h.Substring(4, 2) + $h.Substring(2, 2) + $h.Substring(0, 2), 16)   # COLORREF = 0x00BBGGRR
+    # COLOR_HIGHLIGHT 13, COLOR_HIGHLIGHTTEXT 14, COLOR_HOTLIGHT 26, COLOR_MENUHILIGHT 29
+    [Win32.SysColor]::SetSysColors(4, [int[]](13, 14, 26, 29), [int[]]($bgr, 0xFFFFFF, $bgr, $bgr)) | Out-Null
+    Write-Log "Classic selection colour $($L.classicSelectionColor) ($rgb)"
+}
+
 $wpDir = Join-Path $env:windir 'Web\Wallpaper\MacGreen'
 New-Item -ItemType Directory $wpDir -Force | Out-Null
 $themeDir = Join-Path $env:windir 'Resources\Themes'
@@ -68,6 +86,8 @@ VisualStyleVersion=10
 
 [MasterThemeSelector]
 MTSM=RJSPBS
+
+$selColors
 "@ | Set-Content -Path $file -Encoding Unicode
     $themes[$v.Mode] = @{ File = $file; Wallpaper = $wp }
     Write-Log "Theme file: $file"

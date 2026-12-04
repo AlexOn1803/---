@@ -121,6 +121,7 @@
     "mode": "dark",
     "accentColor": "#1E8449",
     "accentOnTitleBars": false,
+    "classicSelectionColor": "#1E8449",
     "transparency": true,
     "taskbarAlignLeft": false,
     "hideTaskView": true,
