@@ -34,6 +34,7 @@ win11-custom/
    ├─ theme/              ← wallpaper.jpg (шпалери)
    ├─ drivers/            ← драйвери (.inf), особливо мережа / Wi-Fi
    ├─ fonts/              ← шрифти (.ttf/.otf)
+   ├─ cursors/            ← ваш набір курсорів (install.inf або Arrow.cur, Hand.cur, Wait.ani…)
    └─ apps/               ← свої інсталятори (.msi/.exe), якщо треба
 ```
 
@@ -86,6 +87,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 | `edge` | Edge залишається, але без фонової роботи, бічної панелі, Copilot і «покупок» |
 | `gaming` | `keepXbox` (залиште `true` для Game Pass), Game Mode, HAGS, Game DVR, миша, схема живлення, `disableVbs` |
 | `look` | темна тема, колір акценту `#RRGGBB`, прозорість, панель завдань зліва/по центру, класичне меню, шпалери |
+| `cursors` | свій набір курсорів з `payload\cursors`: якщо є `install.inf` (так постачається більшість наборів), він встановлюється як є; інакше файли беруться за назвами `Arrow.cur`, `Hand.cur`, `IBeam.cur`, `Wait.ani`, `AppStarting.ani`, `No.cur`, `SizeAll.cur`, `SizeWE.cur`, `SizeNS.cur`, `SizeNWSE.cur`, `SizeNESW.cur`, `Crosshair.cur`, `Help.cur`, `NWPen.cur`, `UpArrow.cur`, `Pin.cur`, `Person.cur`. Яких немає — залишаються стандартні |
 | `explorer` | відкривати «Цей ПК», розширення файлів, приховані файли, компактний вигляд, «Останні» |
 | `mypanel` | шлях до exe, автозапуск, запуск від адміністратора, ярлик у «Пуск» |
 | `contextMenu` | прості пункти меню через реєстр (`target`: `file`, `folder`, `background`, `drive`, `desktop`; `extended: true` — тільки з Shift) |

@@ -37,6 +37,47 @@ public static extern int SystemParametersInfo(int uAction, int uParam, string lp
     [Win32.Wall]::SystemParametersInfo(0x14, 0, $cfg.look.wallpaper, 3) | Out-Null
 }
 
+# ---------------------------------------------------------------- own cursor set (payload\cursors)
+$curSrc = Join-Path $SetupRoot 'cursors'
+if ($cfg.cursors.enabled -and (Test-Path $curSrc)) {
+    $inf = Get-ChildItem $curSrc -Filter *.inf -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($inf) {
+        # Most cursor packs ship an install.inf: let Windows install it as the pack intends.
+        Write-Log "Cursors: installing $($inf.Name)"
+        Start-Process rundll32.exe -ArgumentList "setupapi.dll,InstallHinfSection DefaultInstall 132 `"$($inf.FullName)`"" -Wait
+    } else {
+        $roles = 'Arrow', 'Help', 'AppStarting', 'Wait', 'Crosshair', 'IBeam', 'NWPen', 'No', 'SizeNS',
+                 'SizeWE', 'SizeNWSE', 'SizeNESW', 'SizeAll', 'UpArrow', 'Hand', 'Pin', 'Person'
+        $dest = Join-Path $env:windir 'Cursors\MyCursors'
+        New-Item -ItemType Directory $dest -Force | Out-Null
+        $CUR = 'HKCU:\Control Panel\Cursors'
+        $scheme = @()
+        foreach ($role in $roles) {
+            $f = Get-ChildItem $curSrc -File -Recurse -ErrorAction SilentlyContinue |
+                 Where-Object { $_.BaseName -eq $role -and $_.Extension -in '.cur', '.ani' } | Select-Object -First 1
+            if ($f) {
+                Copy-Item $f.FullName (Join-Path $dest $f.Name) -Force
+                $path = "%SystemRoot%\Cursors\MyCursors\$($f.Name)"
+                Set-Reg $CUR $role $path 'ExpandString'
+                $scheme += $path
+            } else {
+                $scheme += ''
+            }
+        }
+        if ($scheme -join '') {
+            Set-Reg $CUR '' $cfg.cursors.schemeName 'String'
+            Set-Reg $CUR 'Scheme Source' 1
+            # Saved as a named scheme too, so it shows in Mouse settings > Pointers.
+            Set-Reg 'HKCU:\Control Panel\Cursors\Schemes' $cfg.cursors.schemeName ($scheme -join ',') 'ExpandString'
+            Add-Type -Namespace Win32 -Name Cur -MemberDefinition '[DllImport("user32.dll")] public static extern bool SystemParametersInfo(int a, int b, System.IntPtr c, int d);'
+            [Win32.Cur]::SystemParametersInfo(0x57, 0, [IntPtr]::Zero, 3) | Out-Null   # SPI_SETCURSORS: reload now
+            Write-Log "Cursors: scheme '$($cfg.cursors.schemeName)' applied"
+        } else {
+            Write-Log 'Cursors: no .cur/.ani files with known names found, skipped'
+        }
+    }
+}
+
 # ---------------------------------------------------------------- classic context menu
 # HKCU\Software\Classes lives in UsrClass.dat, which only exists once the user is created,
 # so these keys are written here and not in specialize.ps1.

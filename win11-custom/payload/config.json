@@ -127,6 +127,12 @@
     "wallpaper": "C:\\Setup\\theme\\wallpaper.jpg"
   },
 
+  "cursors": {
+    "_comment": "Your own cursor set in payload\\cursors. Either an install.inf from the cursor pack, or files named like the registry values: Arrow.cur, Hand.cur, IBeam.cur, Wait.ani, AppStarting.ani, No.cur, SizeAll.cur, SizeWE.cur, SizeNS.cur, SizeNWSE.cur, SizeNESW.cur, Crosshair.cur, Help.cur, NWPen.cur, UpArrow.cur, Pin.cur, Person.cur. Missing ones keep the Windows default.",
+    "enabled": true,
+    "schemeName": "My Cursors"
+  },
+
   "explorer": {
     "openThisPC": true,
     "showFileExtensions": true,
