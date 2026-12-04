@@ -1,0 +1,161 @@
+﻿# Runs once at the first logon of the account created by autounattend.xml (as that user, elevated).
+# Installs apps, MyPanel, the context menu and the visual settings that need a real user session.
+
+$ErrorActionPreference = 'Continue'
+. "$PSScriptRoot\common.ps1"
+$script:LogFile = Join-Path $LogDir 'firstlogon.log'
+$cfg = Get-Config
+Write-Log "=== first logon start ($env:USERNAME) ==="
+
+$CV  = 'HKCU:\Software\Microsoft\Windows\CurrentVersion'
+$ADV = "$CV\Explorer\Advanced"
+
+# ---------------------------------------------------------------- power plan
+if ($cfg.gaming.highPerformancePowerPlan) {
+    Write-Log 'Power plan: High performance'
+    powercfg.exe /setactive SCHEME_MIN | Out-Null
+}
+
+# ---------------------------------------------------------------- accent color / wallpaper
+if ($cfg.look.accentColor) {
+    Write-Log "Accent color $($cfg.look.accentColor)"
+    $abgr = ConvertTo-AbgrDword $cfg.look.accentColor
+    Set-Reg "$CV\Explorer\Accent" 'AccentColorMenu' $abgr
+    Set-Reg "$CV\Explorer\Accent" 'StartColorMenu'  $abgr
+    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'AccentColor'        $abgr
+    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'ColorizationColor'  $abgr
+    Set-Reg 'HKCU:\Software\Microsoft\Windows\DWM' 'ColorPrevalence'    1     # accent on title bars
+    Set-Reg "$CV\Themes\Personalize" 'ColorPrevalence' 0                     # not on taskbar/Start
+}
+if ($cfg.look.wallpaper -and (Test-Path $cfg.look.wallpaper)) {
+    Write-Log "Wallpaper $($cfg.look.wallpaper)"
+    Add-Type -Namespace Win32 -Name Wall -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern int SystemParametersInfo(int uAction, int uParam, string lpvParam, int fuWinIni);
+'@
+    # SPI_SETDESKWALLPAPER = 0x14, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 3
+    [Win32.Wall]::SystemParametersInfo(0x14, 0, $cfg.look.wallpaper, 3) | Out-Null
+}
+
+# ---------------------------------------------------------------- classic context menu
+# HKCU\Software\Classes lives in UsrClass.dat, which only exists once the user is created,
+# so these keys are written here and not in specialize.ps1.
+$CLS = 'HKCU:\Software\Classes'
+if ($cfg.look.classicContextMenu) {
+    Write-Log 'Classic context menu'
+    Set-Reg "$CLS\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32" '' '' 'String'
+}
+
+# ---------------------------------------------------------------- own context-menu items
+$targets = @{
+    file       = '*\shell'
+    folder     = 'Directory\shell'
+    background = 'Directory\Background\shell'
+    drive      = 'Drive\shell'
+    desktop    = 'DesktopBackground\Shell'
+}
+foreach ($item in $cfg.contextMenu) {
+    $base = $targets[$item.target]
+    if (-not $base) { Write-Log "  ! unknown target '$($item.target)' for $($item.id)"; continue }
+    $key = "$CLS\$base\$($item.id)"
+    Set-Reg $key 'MUIVerb' $item.title 'String'
+    if ($item.icon)     { Set-Reg $key 'Icon' $item.icon 'String' }
+    if ($item.extended) { Set-Reg $key 'Extended' '' 'String' }      # only with Shift + right click
+    Set-Reg "$key\command" '' $item.command 'String'
+    Write-Log "  + context menu: $($item.title) [$($item.target)]"
+}
+
+# ---------------------------------------------------------------- MyPanel
+$mp = $cfg.mypanel
+if ($mp.exe -and (Test-Path $mp.exe)) {
+    Write-Log "MyPanel found: $($mp.exe)"
+    if ($mp.autostart) {
+        if ($mp.runAsAdmin) {
+            # A Run key cannot start an elevated app without a UAC prompt; a logon task can.
+            $action    = New-ScheduledTaskAction -Execute $mp.exe
+            $trigger   = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
+            $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -RunLevel Highest -LogonType Interactive
+            $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+            Register-ScheduledTask -TaskName 'MyPanel' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+            Write-Log '  autostart: scheduled task (elevated)'
+        } else {
+            Set-Reg "$CV\Run" 'MyPanel' "`"$($mp.exe)`"" 'String'
+            Write-Log '  autostart: Run key'
+        }
+    }
+    if ($mp.startMenuShortcut) {
+        $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\MyPanel.lnk'
+        $sh  = New-Object -ComObject WScript.Shell
+        $s   = $sh.CreateShortcut($lnk)
+        $s.TargetPath       = $mp.exe
+        $s.WorkingDirectory = Split-Path $mp.exe
+        $s.Save()
+    }
+} else {
+    Write-Log "MyPanel not found at '$($mp.exe)', skipped"
+}
+
+# ---------------------------------------------------------------- local installers (payload\apps)
+foreach ($inst in $cfg.localInstallers) {
+    if (-not $inst.enabled) { continue }
+    $file = Join-Path $SetupRoot "apps\$($inst.file)"
+    if (-not (Test-Path $file)) { Write-Log "  ! installer not found: $file"; continue }
+    Write-Log "Installing $($inst.file)"
+    if ($file -like '*.msi') {
+        $p = Start-Process msiexec.exe -ArgumentList "/i `"$file`" $($inst.args)" -Wait -PassThru
+    } else {
+        $p = Start-Process $file -ArgumentList $inst.args -Wait -PassThru
+    }
+    Write-Log "  exit code $($p.ExitCode)"
+}
+
+# ---------------------------------------------------------------- winget apps
+function Get-Winget {
+    # winget (App Installer) is registered per user and may need a moment after first logon.
+    Add-AppxPackage -RegisterByFamilyName -MainPackage 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe' -ErrorAction SilentlyContinue
+    $exe = Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
+    if (Test-Path $exe) { return $exe }
+    return $null
+}
+
+if ($cfg.winget.Count -gt 0) {
+    $winget = $null
+    for ($i = 0; $i -lt 30 -and -not $winget; $i++) {           # up to ~5 minutes
+        try {
+            Invoke-WebRequest 'http://www.msftconnecttest.com/connecttest.txt' -UseBasicParsing -TimeoutSec 5 | Out-Null
+            $winget = Get-Winget
+        } catch { }
+        if (-not $winget) { Start-Sleep -Seconds 10 }
+    }
+    if (-not $winget) {
+        Write-Log '! winget or internet not available: apps from "winget" were not installed'
+        Write-Log '  Run C:\Setup\firstlogon.ps1 again later (as administrator) to retry.'
+    } else {
+        foreach ($id in $cfg.winget) {
+            Write-Log "winget install $id"
+            & $winget install --id $id --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 |
+                Select-Object -Last 2 | ForEach-Object { Write-Log "  $_" }
+        }
+    }
+}
+
+# ---------------------------------------------------------------- Nilesoft Shell config
+$nsDir = Join-Path $env:ProgramFiles 'Nilesoft Shell'
+$nsCfg = Join-Path $SetupRoot 'nilesoft\shell.nss'
+if ((Test-Path "$nsDir\shell.exe") -and (Test-Path $nsCfg)) {
+    Write-Log 'Nilesoft Shell: applying shell.nss'
+    $orig = Join-Path $nsDir 'shell.nss'
+    if ((Test-Path $orig) -and -not (Test-Path "$orig.orig")) { Copy-Item $orig "$orig.orig" }
+    Copy-Item $nsCfg $orig -Force
+    # Start-Process without -Wait: if Shell shows a message box it must not block the script.
+    Start-Process "$nsDir\shell.exe" -ArgumentList '-register', '-treat', '-silent'
+    Start-Sleep -Seconds 5
+}
+
+# ---------------------------------------------------------------- restart Explorer
+Write-Log 'Restarting Explorer'
+Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 2
+if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+
+Write-Log '=== first logon done ==='

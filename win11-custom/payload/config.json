@@ -1,0 +1,109 @@
+{
+  "_comment": "Settings for the custom Windows 11 build. Copied to C:\\Setup\\config.json and read by specialize.ps1 and firstlogon.ps1.",
+
+  "privacy": {
+    "disableTelemetry": true,
+    "disableAdvertisingId": true,
+    "disableConsumerFeatures": true,
+    "disableBingInStart": true,
+    "disableTipsAndSuggestions": true
+  },
+
+  "ai": {
+    "disableCopilot": true,
+    "disableRecall": true
+  },
+
+  "removeOneDrive": true,
+  "disableWidgets": true,
+
+  "removeApps": [
+    "Clipchamp.Clipchamp",
+    "Microsoft.BingNews",
+    "Microsoft.BingWeather",
+    "Microsoft.BingSearch",
+    "Microsoft.Copilot",
+    "Microsoft.GetHelp",
+    "Microsoft.Getstarted",
+    "Microsoft.MicrosoftOfficeHub",
+    "Microsoft.MicrosoftSolitaireCollection",
+    "Microsoft.MicrosoftStickyNotes",
+    "Microsoft.OutlookForWindows",
+    "Microsoft.People",
+    "Microsoft.PowerAutomateDesktop",
+    "Microsoft.Todos",
+    "Microsoft.WindowsFeedbackHub",
+    "Microsoft.WindowsMaps",
+    "Microsoft.WindowsSoundRecorder",
+    "Microsoft.YourPhone",
+    "Microsoft.ZuneVideo",
+    "Microsoft.Windows.DevHome",
+    "MicrosoftCorporationII.MicrosoftFamily",
+    "MicrosoftCorporationII.QuickAssist",
+    "MicrosoftTeams",
+    "MSTeams"
+  ],
+
+  "gaming": {
+    "keepXbox": true,
+    "gameMode": true,
+    "hardwareGpuScheduling": true,
+    "disableGameDvrRecording": true,
+    "disableMouseAcceleration": true,
+    "highPerformancePowerPlan": true,
+    "disableVbs": false
+  },
+
+  "look": {
+    "darkMode": true,
+    "accentColor": "#7AA2F7",
+    "transparency": true,
+    "taskbarAlignLeft": false,
+    "hideTaskView": true,
+    "searchAsIcon": true,
+    "classicContextMenu": true,
+    "wallpaper": "C:\\Setup\\theme\\wallpaper.jpg"
+  },
+
+  "explorer": {
+    "openThisPC": true,
+    "showFileExtensions": true,
+    "showHiddenFiles": false,
+    "compactView": true,
+    "hideRecentInQuickAccess": true
+  },
+
+  "mypanel": {
+    "exe": "C:\\MyPanel\\MyPanel.exe",
+    "autostart": true,
+    "runAsAdmin": false,
+    "startMenuShortcut": true
+  },
+
+  "contextMenu": [
+    {
+      "id": "MyPanel.Open",
+      "title": "Відкрити в MyPanel",
+      "target": "file",
+      "command": "\"C:\\MyPanel\\MyPanel.exe\" \"%1\"",
+      "icon": "C:\\MyPanel\\MyPanel.exe"
+    },
+    {
+      "id": "MyPanel.OpenHere",
+      "title": "MyPanel тут",
+      "target": "background",
+      "command": "\"C:\\MyPanel\\MyPanel.exe\" \"%V\"",
+      "icon": "C:\\MyPanel\\MyPanel.exe"
+    }
+  ],
+
+  "winget": [
+    "Nilesoft.Shell",
+    "RamenSoftware.Windhawk",
+    "7zip.7zip"
+  ],
+
+  "localInstallers": [
+    { "_example": "file in payload\\apps, e.g.", "file": "MyTool.msi", "args": "/qn /norestart", "enabled": false }
+  ]
+}
