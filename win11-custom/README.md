@@ -24,7 +24,7 @@
 win11-custom/
 ├─ Build-ISO.ps1          збирає ISO або готує флешку
 ├─ autounattend.xml       файл автовстановлення
-├─ mypanel/               ← покладіть сюди зібрану MyPanel (MyPanel.exe + файли)
+├─ mypanel/               ← PanelMy.exe (уже тут, версія 1.1.2)
 ├─ icons-src/             вихідні SVG іконок (з них зібрано payload/icons)
 ├─ wallpapers-src/        вихідні SVG шпалер
 ├─ tools/                 build_icons.sh / build_wallpapers.sh — перезібрати іконки й шпалери
@@ -52,7 +52,7 @@ win11-custom/
 Усе робиться на ПК з Windows, у PowerShell **від імені адміністратора**.
 
 1. Завантажте офіційний ISO Windows 11: microsoft.com/software-download/windows11.
-2. Покладіть MyPanel у `mypanel\` (головний файл має називатися `MyPanel.exe`, або змініть шлях у `config.json`).
+2. PanelMy вже лежить у `mypanel\PanelMy.exe`. Щоб оновити версію, замініть цей файл. Для встановлення без інтернету покладіть інсталятор .NET 8 Desktop Runtime (x64) у `payload\apps\windowsdesktop-runtime-8-win-x64.exe`.
 3. Відредагуйте `payload\config.json` (див. нижче). Шпалери «Північне сяйво» вже лежать у `payload\theme\` (`wallpaper-dark.jpg`, `wallpaper-light.jpg`); щоб поставити свої, замініть ці файли.
 4. Зберіть:
 
@@ -160,3 +160,10 @@ Windows Update, Defender, Microsoft Store, Xbox-служби (якщо `keepXbox
 - `autounattend.xml` і `config.json` проходять перевірку синтаксису.
 - Скрипти PowerShell **ще не запускалися на справжньому встановленні**. Перед тим як ставити на
   основний ПК, спробуйте у віртуальній машині (Hyper-V / VirtualBox). Помилки дивіться в `C:\Setup\logs\`.
+
+## PanelMy
+
+- Копіюється в `C:\MyPanel\PanelMy.exe`, запускається після першого входу й при кожному вході (ключ `Run`, значення `PanelMy`), ярлик є в «Пуск».
+- Потрібен **.NET 8 Desktop Runtime**: ставиться через winget (`Microsoft.DotNet.DesktopRuntime.8`) або з `payload\apps`, якщо інтернету немає. Без нього PanelMy не запуститься.
+- PanelMy сама ховає панель завдань Windows і повертає її при виході. Якщо панель не повернулась: `C:\MyPanel\PanelMy.exe --restore`.
+- Контекстне меню папок і фону: «Відкрити в провіднику PanelMy» (`PanelMy.exe --open "%V"`).

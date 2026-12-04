@@ -200,30 +200,32 @@
   },
 
   "mypanel": {
-    "exe": "C:\\MyPanel\\MyPanel.exe",
+    "exe": "C:\\MyPanel\\PanelMy.exe",
     "autostart": true,
     "runAsAdmin": false,
-    "startMenuShortcut": true
+    "startMenuShortcut": true,
+    "startAfterSetup": true
   },
 
   "contextMenu": [
     {
-      "id": "MyPanel.Open",
-      "title": "Відкрити в MyPanel",
-      "target": "file",
-      "command": "\"C:\\MyPanel\\MyPanel.exe\" \"%1\"",
-      "icon": "C:\\MyPanel\\MyPanel.exe"
+      "id": "PanelMy.open",
+      "title": "Відкрити в провіднику PanelMy",
+      "target": "folder",
+      "command": "\"C:\\MyPanel\\PanelMy.exe\" --open \"%V\"",
+      "icon": "C:\\MyPanel\\PanelMy.exe"
     },
     {
-      "id": "MyPanel.OpenHere",
-      "title": "MyPanel тут",
+      "id": "PanelMy.open",
+      "title": "Відкрити в провіднику PanelMy",
       "target": "background",
-      "command": "\"C:\\MyPanel\\MyPanel.exe\" \"%V\"",
-      "icon": "C:\\MyPanel\\MyPanel.exe"
+      "command": "\"C:\\MyPanel\\PanelMy.exe\" --open \"%V\"",
+      "icon": "C:\\MyPanel\\PanelMy.exe"
     }
   ],
 
   "winget": [
+    "Microsoft.DotNet.DesktopRuntime.8",
     "Nilesoft.Shell",
     "7zip.7zip",
     "Microsoft.VCRedist.2015+.x64",
@@ -232,6 +234,17 @@
   ],
 
   "localInstallers": [
-    { "_example": "file in payload\\apps, e.g.", "file": "MyTool.msi", "args": "/qn /norestart", "enabled": false }
+    {
+      "_comment": "Optional, for setup without internet: put the .NET 8 Desktop Runtime installer (x64) in payload\\apps under this name. PanelMy needs it.",
+      "file": "windowsdesktop-runtime-8-win-x64.exe",
+      "args": "/install /quiet /norestart",
+      "enabled": true
+    },
+    {
+      "_example": "file in payload\\apps, e.g.",
+      "file": "MyTool.msi",
+      "args": "/qn /norestart",
+      "enabled": false
+    }
   ]
 }

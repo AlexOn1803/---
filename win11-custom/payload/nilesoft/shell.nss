@@ -77,12 +77,12 @@ remove(find = "Restore previous versions|Відновити попередні �
 remove(find = "Cast to Device|Передати на пристрій")
 
 // ------------------------------------------------------------------ own items
-item(type = 'file|dir|back|desktop'
-     title = 'MyPanel'
-     image = 'C:\MyPanel\MyPanel.exe'
-     where = path.exists('C:\MyPanel\MyPanel.exe')
-     cmd = 'C:\MyPanel\MyPanel.exe'
-     args = sel.path.quote
+// PanelMy adds "Відкрити в провіднику PanelMy" itself (registry key PanelMy.open), so it is not repeated here.
+item(type = 'desktop'
+     title = 'PanelMy: налаштування'
+     image = 'C:\MyPanel\PanelMy.exe'
+     where = path.exists('C:\MyPanel\PanelMy.exe')
+     cmd = 'C:\MyPanel\PanelMy.exe'
      pos = 0)
 
 menu(type = 'file|dir|back|desktop' title = 'Інструменти' pos = 1)

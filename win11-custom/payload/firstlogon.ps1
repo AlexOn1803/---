@@ -186,15 +186,16 @@ if ($mp.exe -and (Test-Path $mp.exe)) {
             $trigger   = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\$env:USERNAME"
             $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -RunLevel Highest -LogonType Interactive
             $settings  = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-            Register-ScheduledTask -TaskName 'MyPanel' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+            Register-ScheduledTask -TaskName 'PanelMy' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
             Write-Log '  autostart: scheduled task (elevated)'
         } else {
-            Set-Reg "$CV\Run" 'MyPanel' "`"$($mp.exe)`"" 'String'
+            # Value name 'PanelMy', as the app's own autostart is likely to use; it also allows only one copy at a time.
+            Set-Reg "$CV\Run" 'PanelMy' "`"$($mp.exe)`"" 'String'
             Write-Log '  autostart: Run key'
         }
     }
     if ($mp.startMenuShortcut) {
-        $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\MyPanel.lnk'
+        $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PanelMy.lnk'
         $sh  = New-Object -ComObject WScript.Shell
         $s   = $sh.CreateShortcut($lnk)
         $s.TargetPath       = $mp.exe
@@ -446,5 +447,23 @@ Write-Log 'Restarting Explorer'
 Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 if (-not (Get-Process explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+
+# ---------------------------------------------------------------- start PanelMy now (otherwise it starts at the next sign-in)
+# PanelMy is a .NET 8 desktop app: without the .NET Desktop Runtime (winget list above) it does not start.
+$mp = $cfg.mypanel
+if ($mp.startAfterSetup -and $mp.exe -and (Test-Path $mp.exe)) {
+    # The app targets net8.0, so it needs an 8.x runtime (a 9.x one is not used by default).
+    $runtime = Get-ChildItem "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App" -Directory -ErrorAction SilentlyContinue |
+               Where-Object { $_.Name -like '8.*' }
+    if ($runtime) {
+        Start-Sleep -Seconds 3                     # let Explorer finish starting
+        # This script runs elevated; started through explorer.exe, PanelMy runs as a normal user process.
+        Start-Process explorer.exe -ArgumentList "`"$($mp.exe)`""
+        Write-Log 'PanelMy started'
+    } else {
+        Write-Log '! .NET 8 Desktop Runtime not found: PanelMy will not start until it is installed'
+        Write-Log '  (winget install Microsoft.DotNet.DesktopRuntime.8, or https://dotnet.microsoft.com/download/dotnet/8.0)'
+    }
+}
 
 Write-Log '=== first logon done ==='
