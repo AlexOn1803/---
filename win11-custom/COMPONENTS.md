@@ -303,13 +303,13 @@ Riot (Valorant, LoL) краще ставити з офіційного сайт�
 
 # Готові набори
 
-**Мінімальний (безпечний).** Залиште config.json як є.
+**Максимальна чистка для ігор — зараз увімкнена в config.json.** До безпечного набору додано:
+- програми: Медіаплеєр, Камера, Фото, Paint, Годинник, Зв'язок з телефоном, Віджети, Journal (і старі Cortana, Skype, 3D, Mixed Reality, якщо є);
+- компоненти: старий Media Player, Hello Face, факси, рукописний і голосовий ввід, VBScript, WMIC, синхронізація пошти, друк у XPS і через інтернет, консоль керування друком;
+- служби: Insider вимкнено; геолокація, SysMain, індексація пошуку, телефонія — «вручну»;
+- winget: Visual C++ 2015–2022 (x64 і x86), DirectX Runtime, Steam, Discord, MSI Afterburner + RivaTuner, Everything.
 
-**Максимальна чистка для ігор.** Додатково:
-- у `removeApps` додайте `Microsoft.ZuneMusic`, `Microsoft.WindowsAlarms`, `MicrosoftWindows.Client.WebExperience`, `MicrosoftWindows.CrossDevice`;
-- у `removeCapabilities` додайте `Media.WindowsMediaPlayer`, `Print.Fax.Scan`, `OneCoreUAP.OneSync`;
-- у `services` додайте `"lfsvc": "Manual"`, `"wisvc": "Disabled"`, `"PhoneSvc": "Manual"`, `"WSearch": "Manual"`;
-- у `winget` додайте `Microsoft.VCRedist.2015+.x64`, `Microsoft.VCRedist.2015+.x86`, `Microsoft.DirectX`, `Valve.Steam`, `Discord.Discord`, `Guru3D.Afterburner`, `Guru3D.RTSS`, `voidtools.Everything`.
+**Мінімальний (безпечний).** Приберіть з config.json усе, що перелічено вище.
 
 **Без Xbox** (немає Game Pass і геймпада Xbox): `gaming.keepXbox: false`.
 

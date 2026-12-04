@@ -47,7 +47,13 @@
     "Microsoft.Windows.Photos",
     "Microsoft.Paint",
     "Microsoft.WindowsAlarms",
-    "MicrosoftWindows.CrossDevice"
+    "MicrosoftWindows.CrossDevice",
+    "MicrosoftWindows.Client.WebExperience",
+    "Microsoft.MicrosoftJournal",
+    "Microsoft.549981C3F5F10",
+    "Microsoft.MixedReality.Portal",
+    "Microsoft.Microsoft3DViewer",
+    "Microsoft.SkypeApp"
   ],
 
   "removeCapabilities": [
@@ -62,7 +68,9 @@
     "Language.Handwriting",
     "Language.Speech",
     "VBSCRIPT",
-    "WMIC"
+    "WMIC",
+    "OneCoreUAP.OneSync",
+    "Print.Management.Console"
   ],
 
   "disableFeatures": [
@@ -70,7 +78,8 @@
     "MicrosoftWindowsPowerShellV2",
     "WorkFolders-Client",
     "Recall",
-    "Printing-XPSServices-Features"
+    "Printing-XPSServices-Features",
+    "Printing-Foundation-InternetPrinting-Client"
   ],
 
   "enableFeatures": [
@@ -89,7 +98,8 @@
     "wisvc": "Disabled",
     "lfsvc": "Manual",
     "SysMain": "Manual",
-    "WSearch": "Manual"
+    "WSearch": "Manual",
+    "PhoneSvc": "Manual"
   },
 
   "edge": {
@@ -157,7 +167,14 @@
     "Nilesoft.Shell",
     "RamenSoftware.Windhawk",
     "7zip.7zip",
-    "voidtools.Everything"
+    "voidtools.Everything",
+    "Microsoft.VCRedist.2015+.x64",
+    "Microsoft.VCRedist.2015+.x86",
+    "Microsoft.DirectX",
+    "Valve.Steam",
+    "Discord.Discord",
+    "Guru3D.Afterburner",
+    "Guru3D.RTSS"
   ],
 
   "localInstallers": [
