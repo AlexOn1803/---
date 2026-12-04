@@ -264,7 +264,7 @@ Riot (Valorant, LoL) краще ставити з офіційного сайт�
 | winget ID | Що змінює |
 |---|---|
 | `Nilesoft.Shell` | **Контекстне меню**: вигляд і пункти ✅ |
-| `RamenSoftware.Windhawk` | Моди: панель завдань, «Пуск», заголовки вікон, провідник ✅ |
+| `RamenSoftware.Windhawk` | Моди: панель завдань, «Пуск», заголовки вікон, провідник |
 | `StartIsBack.StartAllBack` | «Пуск» і панель завдань як у Windows 7/10, стрічка провідника (платна) |
 | `valinet.ExplorerPatcher` | Те саме, безкоштовно |
 | `Open-Shell.Open-Shell-Menu` | Класичне меню «Пуск» |
