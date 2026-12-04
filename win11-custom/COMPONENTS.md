@@ -55,16 +55,16 @@
 | `Microsoft.YourPhone` | Зв'язок з телефоном | 🟡 якщо є Android/iPhone | ✅ |
 | `Microsoft.ZuneVideo` | «Кіно й ТБ» | 🟢 | ✅ |
 | `MicrosoftCorporationII.QuickAssist` | Швидка допомога (віддалена допомога) | 🟡 | ✅ |
-| `Microsoft.ZuneMusic` | Медіапрогравач | 🟡 якщо ставите VLC | |
-| `Microsoft.WindowsAlarms` | Годинник / будильник | 🟡 | |
-| `Microsoft.WindowsCamera` | Камера | 🟡 потрібна для вебкамери | |
-| `Microsoft.Windows.Photos` | Фотографії | 🟡 є альтернатива | |
-| `Microsoft.Paint` | Paint | 🟡 | |
+| `Microsoft.ZuneMusic` | Медіапрогравач | 🟡 якщо ставите VLC | ✅ |
+| `Microsoft.WindowsAlarms` | Годинник / будильник | 🟡 | ✅ |
+| `Microsoft.WindowsCamera` | Камера | 🟡 потрібна для вебкамери | ✅ |
+| `Microsoft.Windows.Photos` | Фотографії | 🟡 є альтернатива | ✅ |
+| `Microsoft.Paint` | Paint | 🟡 | ✅ |
 | `Microsoft.ScreenSketch` | Ножиці (Win+Shift+S) | 🟡 краще залишити | |
 | `Microsoft.WindowsCalculator` | Калькулятор | 🟡 краще залишити | |
 | `Microsoft.WindowsNotepad` | Блокнот | 🟡 краще залишити | |
 | `Microsoft.WindowsTerminal` | Термінал | 🟡 потрібен для пунктів меню «Термінал тут» | |
-| `MicrosoftWindows.CrossDevice` | Зв'язок з телефоном (новий) | 🟡 | |
+| `MicrosoftWindows.CrossDevice` | Зв'язок з телефоном (новий) | 🟡 | ✅ |
 | `Microsoft.MicrosoftJournal` | Journal (для пера) | 🟢 | |
 
 ### Xbox: для ігор → `gaming.keepXbox`
@@ -104,15 +104,17 @@
 | `App.StepsRecorder` | Записувач дій | 🟢 | ✅ |
 | `Microsoft.Windows.PowerShell.ISE` | Старий редактор PowerShell ISE | 🟢 | ✅ |
 | `Microsoft.Wallpapers.Extended` | Додаткові шпалери (~ десятки МБ) | 🟢 | ✅ |
-| `Media.WindowsMediaPlayer` | Старий Windows Media Player | 🟡 деякі старі ігри відтворюють через нього відео | |
-| `Hello.Face` | Windows Hello за обличчям | 🟡 якщо немає ІЧ-камери | |
-| `Print.Fax.Scan` | Факси й сканування | 🟡 якщо немає сканера | |
+| `Media.WindowsMediaPlayer` | Старий Windows Media Player | 🟡 деякі старі ігри відтворюють через нього відео | ✅ |
+| `Hello.Face` | Windows Hello за обличчям | 🟡 якщо немає ІЧ-камери | ✅ |
+| `Print.Fax.Scan` | Факси й сканування | 🟡 якщо немає сканера | ✅ |
 | `Print.Management.Console` | Керування друком | 🟢 | |
 | `OneCoreUAP.OneSync` | Синхронізація пошти й календаря | 🟢 | |
-| `Language.Handwriting`, `Language.OCR`, `Language.Speech`, `Language.TextToSpeech` (для зайвих мов) | Мовні пакети рукопису, розпізнавання тексту, голосу | 🟢 для мов, якими не користуєтесь | |
+| `Language.Handwriting`, `Language.Speech` | Рукописний ввід і розпізнавання мови (голосовий ввід) | 🟢 | ✅ |
+| `Language.OCR`, `Language.TextToSpeech` | Розпізнавання тексту з картинок (Ножиці, PowerToys) і озвучення тексту (Екранний диктор) | 🟡 краще залишити | |
+| `Language.Basic` | **Базова мова: набір тексту, перевірка правопису** | 🔴 | |
 | `Microsoft.Windows.WordPad` | WordPad (у 24H2 вже прибраний) | 🟢 | |
-| `VBSCRIPT` | VBScript (застарілий, часто використовується шкідливим ПЗ) | 🟡 старі інсталятори можуть потребувати | |
-| `WMIC` | Стара утиліта wmic | 🟡 деякі старі скрипти й лаунчери її викликають | |
+| `VBSCRIPT` | VBScript (застарілий, часто використовується шкідливим ПЗ) | 🟡 старі інсталятори можуть потребувати | ✅ |
+| `WMIC` | Стара утиліта wmic | 🟡 деякі старі скрипти й лаунчери її викликають | ✅ |
 | `OpenSSH.Client` | Команда `ssh` | 🔴 корисна, місця майже не займає | |
 | `Microsoft.Windows.Notepad.System`, `Microsoft.Windows.MSPaint` | Класичні Блокнот / Paint | 🟡 | |
 
@@ -125,7 +127,7 @@
 | `MicrosoftWindowsPowerShellV2Root`, `MicrosoftWindowsPowerShellV2` | PowerShell 2.0: стара версія, дірка в безпеці | 🟢 | ✅ |
 | `WorkFolders-Client` | Робочі папки (корпоративне) | 🟢 | ✅ |
 | `Recall` | Recall (є тільки на Copilot+ ПК) | 🟢 | ✅ |
-| `Printing-XPSServices-Features` | Друк у XPS | 🟢 | |
+| `Printing-XPSServices-Features` | Друк у XPS | 🟢 | ✅ |
 | `Printing-Foundation-InternetPrinting-Client` | Друк через інтернет | 🟢 | |
 | `MSRDC-Infrastructure` | Інфраструктура віддаленого стиснення | 🟡 | |
 | `SMB1Protocol` | Старий протокол мережевих папок (за замовчуванням уже вимкнений) | 🟢 не вмикайте | |
@@ -145,17 +147,17 @@
 | `MapsBroker` | Завантаження офлайн-карт | 🟢 Manual | ✅ |
 | `Fax` | Факс | 🟢 Disabled | ✅ |
 | `WpcMonSvc` | Батьківський контроль | 🟢 Manual | ✅ |
-| `lfsvc` | Геолокація | 🟡 Manual; без неї не працює автоматичний часовий пояс і «Знайти пристрій» | |
+| `lfsvc` | Геолокація | 🟡 Manual; без неї не працює автоматичний часовий пояс і «Знайти пристрій» | ✅ |
 | `WerSvc` | Звіти про помилки | 🟡 Manual | |
-| `wisvc` | Програма Windows Insider | 🟢 Disabled, якщо не тестуєте бета-версії | |
+| `wisvc` | Програма Windows Insider | 🟢 Disabled, якщо не тестуєте бета-версії | ✅ |
 | `PhoneSvc` | Телефонія | 🟢 Manual | |
 | `XblAuthManager`, `XblGameSave`, `XboxNetApiSvc`, `XboxGipSvc` | Xbox Live, збереження в хмарі, геймпади Xbox | 🟡 Manual (вже за замовчуванням); **не вимикайте**, якщо є Game Pass або геймпад Xbox | |
 | `Spooler` | Друк | 🟡 Disabled, якщо немає принтера (і «Друк у PDF» теж перестане працювати) | |
 | `bthserv` | Bluetooth | 🟡 тільки якщо Bluetooth немає взагалі | |
 | `WbioSrvc` | Біометрія (відбиток, обличчя) | 🟡 якщо Windows Hello не використовується | |
 | `SCardSvr`, `ScDeviceEnum` | Смарт-картки | 🟢 Manual | |
-| `SysMain` | Попереднє завантаження програм у пам'ять | 🟡 на **HDD** корисна, на SSD можна Manual. Чудес не дає | |
-| `WSearch` | Індексація для пошуку | 🟡 Manual зменшує навантаження на диск, але пошук у «Пуск» і провіднику стане повільнішим | |
+| `SysMain` | Попереднє завантаження програм у пам'ять | 🟡 на **HDD** корисна, на SSD можна Manual. Чудес не дає | ✅ |
+| `WSearch` | Індексація для пошуку | 🟡 Manual зменшує навантаження на диск, але пошук у «Пуск» і провіднику стане повільнішим | ✅ |
 | `TabletInputService` | Сенсорна клавіатура, **панель емодзі Win+.**, рукописний ввід | 🔴 не чіпати, бо ламається ввід у деяких програмах | |
 | `wuauserv`, `BITS`, `UsoSvc`, `WaaSMedicSvc` | Windows Update | 🔴 | |
 | `WinDefend`, `SecurityHealthService`, `mpssvc` | Defender, брандмауер | 🔴 | |

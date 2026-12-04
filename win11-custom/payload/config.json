@@ -41,7 +41,13 @@
     "MicrosoftCorporationII.MicrosoftFamily",
     "MicrosoftCorporationII.QuickAssist",
     "MicrosoftTeams",
-    "MSTeams"
+    "MSTeams",
+    "Microsoft.ZuneMusic",
+    "Microsoft.WindowsCamera",
+    "Microsoft.Windows.Photos",
+    "Microsoft.Paint",
+    "Microsoft.WindowsAlarms",
+    "MicrosoftWindows.CrossDevice"
   ],
 
   "removeCapabilities": [
@@ -49,14 +55,22 @@
     "MathRecognizer",
     "App.StepsRecorder",
     "Microsoft.Windows.PowerShell.ISE",
-    "Microsoft.Wallpapers.Extended"
+    "Microsoft.Wallpapers.Extended",
+    "Media.WindowsMediaPlayer",
+    "Hello.Face",
+    "Print.Fax.Scan",
+    "Language.Handwriting",
+    "Language.Speech",
+    "VBSCRIPT",
+    "WMIC"
   ],
 
   "disableFeatures": [
     "MicrosoftWindowsPowerShellV2Root",
     "MicrosoftWindowsPowerShellV2",
     "WorkFolders-Client",
-    "Recall"
+    "Recall",
+    "Printing-XPSServices-Features"
   ],
 
   "enableFeatures": [
@@ -71,7 +85,11 @@
     "RetailDemo": "Disabled",
     "MapsBroker": "Manual",
     "Fax": "Disabled",
-    "WpcMonSvc": "Manual"
+    "WpcMonSvc": "Manual",
+    "wisvc": "Disabled",
+    "lfsvc": "Manual",
+    "SysMain": "Manual",
+    "WSearch": "Manual"
   },
 
   "edge": {
@@ -138,7 +156,10 @@
   "winget": [
     "Nilesoft.Shell",
     "RamenSoftware.Windhawk",
-    "7zip.7zip"
+    "7zip.7zip",
+    "VideoLAN.VLC",
+    "DuongDieuPhap.ImageGlass",
+    "voidtools.Everything"
   ],
 
   "localInstallers": [
