@@ -167,3 +167,9 @@ Windows Update, Defender, Microsoft Store, Xbox-служби (якщо `keepXbox
 - Потрібен **.NET 8 Desktop Runtime**: ставиться через winget (`Microsoft.DotNet.DesktopRuntime.8`) або з `payload\apps`, якщо інтернету немає. Без нього PanelMy не запуститься.
 - PanelMy сама ховає панель завдань Windows і повертає її при виході. Якщо панель не повернулась: `C:\MyPanel\PanelMy.exe --restore`.
 - Контекстне меню папок і фону: «Відкрити в провіднику PanelMy» (`PanelMy.exe --open "%V"`).
+
+## Медіаплеєр: MPC-HC
+
+- Ставиться через winget (`clsid2.mpc-hc`) і стає програмою за замовчуванням для відео (mp4, mkv, avi, mov, webm…) і аудіо (mp3, flac, wav, ogg, m4a…). Список розширень є в `config.json` → `mediaPlayer`.
+- Призначення працює через політику Windows «асоціації за замовчуванням». Вона діє з **наступного входу** після встановлення і застосовується при кожному вході. Тому, якщо пізніше захочете відкривати ці файли іншою програмою, спочатку приберіть політику (від імені адміністратора):
+  `reg delete "HKLM\SOFTWARE\Policies\Microsoft\Windows\System" /v DefaultAssociationsConfiguration /f`

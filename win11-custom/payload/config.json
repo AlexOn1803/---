@@ -207,6 +207,14 @@
     "startAfterSetup": true
   },
 
+  "mediaPlayer": {
+    "_comment": "Default program for video and audio. Applied from the next sign-in after setup, through the Windows default-associations policy.",
+    "enabled": true,
+    "exe": "C:\\Program Files\\MPC-HC\\mpc-hc64.exe",
+    "video": [".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".m4v", ".mpg", ".mpeg", ".ts", ".m2ts", ".flv", ".3gp"],
+    "audio": [".mp3", ".flac", ".wav", ".ogg", ".m4a", ".aac", ".opus", ".wma"]
+  },
+
   "contextMenu": [
     {
       "id": "PanelMy.open",
@@ -226,6 +234,7 @@
 
   "winget": [
     "Microsoft.DotNet.DesktopRuntime.8",
+    "clsid2.mpc-hc",
     "Nilesoft.Shell",
     "7zip.7zip",
     "Microsoft.VCRedist.2015+.x64",

@@ -437,6 +437,55 @@ if ($FX.enabled) {
     Write-Log 'Effects: menus and hover previews faster'
 }
 
+# ---------------------------------------------------------------- media player (MPC-HC) as default for video and audio
+# Windows 11 does not let a script set a user's default app directly (the choice is hash-protected).
+# The supported way is the "default associations" policy: an XML file Windows applies at every sign-in.
+$MP = $cfg.mediaPlayer
+if ($MP.enabled) {
+    $exe = $MP.exe
+    if (-not (Test-Path $exe)) {
+        $exe = @("$env:ProgramFiles\MPC-HC\mpc-hc64.exe", "${env:ProgramFiles(x86)}\MPC-HC\mpc-hc.exe") |
+               Where-Object { Test-Path $_ } | Select-Object -First 1
+    }
+    if (-not $exe) {
+        Write-Log '! MPC-HC not found: video and audio associations skipped (install it, then run this script again)'
+    } else {
+        # Register MPC-HC's file types (ProgIDs) for video and audio.
+        $reg = Start-Process $exe -ArgumentList '/regvid /regaud' -PassThru -ErrorAction SilentlyContinue
+        if ($reg -and -not $reg.WaitForExit(30000)) { $reg | Stop-Process -Force -ErrorAction SilentlyContinue }
+        # Its ProgID for each extension: from its registered capabilities, else from HKCR\.ext\OpenWithProgids.
+        $caps = $null
+        foreach ($root in 'HKLM:\SOFTWARE\RegisteredApplications', 'HKCU:\SOFTWARE\RegisteredApplications') {
+            $ra = Get-ItemProperty $root -ErrorAction SilentlyContinue
+            if (-not $ra) { continue }
+            foreach ($prop in $ra.PSObject.Properties) {
+                if ($prop.Name -match 'MPC|Media Player Classic' -and $prop.Value -is [string]) {
+                    $caps = (Split-Path $root -Qualifier) + '\' + $prop.Value
+                    break
+                }
+            }
+            if ($caps) { break }
+        }
+        $assoc = if ($caps) { Get-ItemProperty "$caps\FileAssociations" -ErrorAction SilentlyContinue }
+        $lines = foreach ($ext in @($MP.video) + @($MP.audio)) {
+            $prog = if ($assoc) { $assoc.$ext }
+            if (-not $prog) {
+                $prog = (Get-Item "Registry::HKEY_CLASSES_ROOT\$ext\OpenWithProgids" -ErrorAction SilentlyContinue).Property |
+                        Where-Object { $_ -match 'mpc|mplayerc' } | Select-Object -First 1
+            }
+            if ($prog) { "  <Association Identifier=`"$ext`" ProgId=`"$prog`" ApplicationName=`"MPC-HC`" />" }
+            else { Write-Log "  ! no MPC-HC ProgID for $ext" }
+        }
+        if ($lines) {
+            $xml = Join-Path $env:windir 'System32\MacGreen-DefaultAssociations.xml'
+            @('<?xml version="1.0" encoding="UTF-8"?>', '<DefaultAssociations>') + $lines + '</DefaultAssociations>' |
+                Set-Content $xml -Encoding UTF8
+            Set-Reg 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\System' 'DefaultAssociationsConfiguration' $xml 'String'
+            Write-Log "MPC-HC: $(@($lines).Count) file types, applied from the next sign-in"
+        }
+    }
+}
+
 # ---------------------------------------------------------------- icons (also runnable on its own later)
 if ($cfg.icons.enabled) {
     & (Join-Path $SetupRoot 'apply-icons.ps1') -NoRestart
