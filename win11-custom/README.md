@@ -81,7 +81,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 | `removeOneDrive`, `disableWidgets` | OneDrive, віджети |
 | `removeApps` | які вбудовані програми видалити (видаліть рядок, щоб залишити програму) |
 | `removeCapabilities`, `disableFeatures` | системні компоненти Windows, які прибрати (IE, PowerShell 2.0, рукописний ввід формул…) |
-| `enableFeatures` | що увімкнути: .NET 3.5 (з ISO, без інтернету) і DirectPlay для старих ігор |
+| `enableFeatures` | що увімкнути: .NET 3.5 (з ISO, без інтернету); за бажанням `LegacyComponents` + `DirectPlay` для старих ігор |
 | `services` | служби: `Disabled` / `Manual` / `Automatic` |
 | `edge` | Edge залишається, але без фонової роботи, бічної панелі, Copilot і «покупок» |
 | `gaming` | `keepXbox` (залиште `true` для Game Pass), Game Mode, HAGS, Game DVR, миша, схема живлення, `disableVbs` |

@@ -195,7 +195,7 @@ Teams, частина налаштувань Windows і багато прогр�
 | Що | Навіщо | |
 |---|---|---|
 | `NetFx3` | **.NET Framework 3.5**: старі ігри й програми (до ~2015 року). Ставиться з самого ISO, інтернет не потрібен | ✅ |
-| `LegacyComponents` + `DirectPlay` | Мережевий режим у старих іграх (GTA San Andreas, Age of Empires 2, ігри 2000-х) | ✅ |
+| `LegacyComponents` + `DirectPlay` | Мережевий режим у старих іграх (GTA San Andreas, Age of Empires 2, ігри 2000-х). В офіційній Windows вимкнений; Windows сама запропонує увімкнути, коли грі знадобиться | |
 | `Microsoft-Hyper-V-All` | Віртуальні машини Hyper-V (лише Pro). ⚠ трохи знижує FPS і може конфліктувати з деякими античитами | |
 | `Microsoft-Windows-Subsystem-Linux` + `VirtualMachinePlatform` | WSL: Linux у Windows | |
 | `Containers-DisposableClientVM` | Windows Sandbox (лише Pro): запуск підозрілих програм в ізоляції | |
