@@ -307,7 +307,7 @@ Riot (Valorant, LoL) краще ставити з офіційного сайт�
 - програми: Медіаплеєр, Камера, Фото, Paint, Годинник, Зв'язок з телефоном, Віджети, Journal (і старі Cortana, Skype, 3D, Mixed Reality, якщо є);
 - компоненти: старий Media Player, Hello Face, факси, рукописний і голосовий ввід, VBScript, WMIC, синхронізація пошти, друк у XPS і через інтернет, консоль керування друком;
 - служби: Insider вимкнено; геолокація, SysMain, індексація пошуку, телефонія — «вручну»;
-- winget: Visual C++ 2015–2022 (x64 і x86), DirectX Runtime, Steam, Discord, MSI Afterburner + RivaTuner, Everything.
+- winget: Visual C++ 2015–2022 (x64 і x86), DirectX Runtime, Everything. Лаунчери й ігрові програми (Steam, Discord, Afterburner…) не ставляться: додайте їхні ID у `winget`, якщо треба.
 
 **Мінімальний (безпечний).** Приберіть з config.json усе, що перелічено вище.
 

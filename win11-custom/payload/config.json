@@ -165,11 +165,7 @@
     "voidtools.Everything",
     "Microsoft.VCRedist.2015+.x64",
     "Microsoft.VCRedist.2015+.x86",
-    "Microsoft.DirectX",
-    "Valve.Steam",
-    "Discord.Discord",
-    "Guru3D.Afterburner",
-    "Guru3D.RTSS"
+    "Microsoft.DirectX"
   ],
 
   "localInstallers": [
