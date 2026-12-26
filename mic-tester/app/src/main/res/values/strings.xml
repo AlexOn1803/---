@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Тест мікрофонів</string>
+
+    <string name="test_all">Перевірити всі</string>
+    <string name="stop">Зупинити</string>
+    <string name="test">Перевірити</string>
+    <string name="play">Прослухати</string>
+    <string name="playing_stop">Стоп</string>
+    <string name="allow_mic">Дозволити мікрофон</string>
+    <string name="open_settings">Відкрити налаштування</string>
+
+    <string name="idle">Натисніть «Перевірити» й говоріть звичайним голосом</string>
+    <string name="need_permission">Щоб перевіряти мікрофони, потрібен дозвіл на запис звуку. Записи лишаються в памʼяті телефона й зникають після закриття.</string>
+    <string name="permission_blocked">Дозвіл заборонено. Увімкніть «Мікрофон» у налаштуваннях застосунку.</string>
+    <string name="connecting">%s: підключаю…</string>
+    <string name="speak">%1$s: говоріть, ще %2$d с</string>
+    <string name="no_mics">Телефон не повідомив про жоден мікрофон</string>
+    <string name="done">Готово. Прослухайте записи, щоб порівняти якість</string>
+    <string name="bt_hint">Bluetooth-мікрофона немає в списку? Підключіть гарнітуру в налаштуваннях телефона й увімкніть для неї «Дзвінки». Вона зʼявиться тут сама.</string>
+    <string name="playing">Відтворюю: %s</string>
+    <string name="play_failed">Не вдалося відтворити запис</string>
+    <string name="level_label">Рівень звуку</string>
+
+    <string name="type_builtin">Вбудований мікрофон</string>
+    <string name="type_bluetooth">Bluetooth</string>
+    <string name="type_ble">Bluetooth LE</string>
+    <string name="type_wired">Дротова гарнітура</string>
+    <string name="type_usb">USB</string>
+    <string name="type_line">Лінійний вхід</string>
+    <string name="place_bottom">Нижній мікрофон</string>
+    <string name="place_back">Задній мікрофон</string>
+    <string name="place_top">Верхній мікрофон</string>
+    <string name="place_front">Передній мікрофон</string>
+
+    <string name="v_ok">Працює</string>
+    <string name="v_silent">Немає сигналу: мікрофон несправний або доступ до нього вимкнено</string>
+    <string name="v_quiet">Дуже тихо: говоріть ближче або перевірте, чи не закритий отвір</string>
+    <string name="v_no_speech">Чути лише рівний шум. Повторіть і говоріть під час тесту</string>
+    <string name="v_clipping">Працює, але звук перевантажений. Говоріть тихіше або далі</string>
+    <string name="v_rerouted">Не перевірено: телефон записав з іншого мікрофона (%s)</string>
+    <string name="v_unknown_route">Не перевірено: телефон не повідомив, який мікрофон писав</string>
+    <string name="v_connect_failed">Не вдалося підключити звук Bluetooth</string>
+    <string name="v_open_failed">Не вдалося відкрити мікрофон. Можливо, його зайняв інший застосунок</string>
+    <string name="v_cancelled">Тест зупинено зарано</string>
+    <string name="metrics">Голос %1$d дБ · тиша %2$d дБ · %3$s кГц</string>
+</resources>
