@@ -1,0 +1,36 @@
+{
+  "name": "mic-tester-pc",
+  "productName": "MicTester",
+  "version": "1.0.0",
+  "description": "Перевірка мікрофонів компʼютера, зокрема Bluetooth",
+  "author": "MicTester",
+  "private": true,
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/analyzer.test.js test/app.test.js",
+    "build": "electron-builder --win portable --x64 --publish never"
+  },
+  "build": {
+    "appId": "com.mictester.pc",
+    "compression": "normal",
+    "files": [
+      "src/**/*"
+    ],
+    "electronLanguages": [
+      "uk",
+      "en-US"
+    ],
+    "win": {
+      "icon": "build/icon.png"
+    },
+    "portable": {
+      "artifactName": "MicTester-PC.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "playwright-core": "^1.66.1"
+  }
+}

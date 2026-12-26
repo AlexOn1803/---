@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' blob:; style-src 'self'">
+  <title>Тест мікрофонів</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Тест мікрофонів</h1>
+    <p id="status" role="status"></p>
+    <canvas id="level" role="img" aria-label="Рівень звуку"></canvas>
+    <button id="main" class="primary"></button>
+  </header>
+  <main>
+    <div id="list"></div>
+    <p class="hint">Bluetooth-мікрофона немає в списку? Підключіть гарнітуру в налаштуваннях Bluetooth. Вона зʼявиться тут сама. Навушники без мікрофона не показуються.</p>
+  </main>
+  <script src="analyzer.js"></script>
+  <script src="recorder.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
