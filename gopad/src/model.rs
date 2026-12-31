@@ -218,6 +218,8 @@ pub struct Preset {
     pub left: Stick,
     pub right: Stick,
     pub gyro: Gyro,
+    /// Своя потужність; без неї діє загальна.
+    pub power: Option<crate::panel::Power>,
 }
 
 impl Preset {
@@ -415,6 +417,22 @@ impl Config {
         }
     }
 
+    /// Потужність, яка має діяти зараз: пресета або загальна.
+    pub fn power_now(&self) -> &crate::panel::Power {
+        self.presets[self.active].power.as_ref().unwrap_or(&self.power)
+    }
+
+    pub fn power_mut(&mut self) -> &mut crate::panel::Power {
+        self.presets[self.active].power.as_mut().unwrap_or(&mut self.power)
+    }
+
+    /// Активний пресет отримує власну потужність (спершу таку, як зараз) або повертається до загальної.
+    pub fn split_power(&mut self, own: bool) {
+        // Загальна теж має бути відома, інакше після гри не було б до чого повертатися.
+        self.power.managed = true;
+        self.presets[self.active].power = own.then(|| self.power.clone());
+    }
+
     /// Активний пресет разом зі спільними комбінаціями. Однакові діють один раз.
     pub fn current(&self) -> Preset {
         let mut p = self.presets[self.active].clone();
@@ -535,6 +553,24 @@ mod tests {
 
         let i = c.toggle_shared(c.combo_count() - 1);
         assert!(!c.is_shared(i) && c.shared.is_empty());
+    }
+
+    #[test]
+    fn preset_power_does_not_touch_the_common_one() {
+        let mut c = Config::default();
+        c.split_power(true);
+        c.power_mut().mode = crate::panel::PERFORMANCE;
+        assert_eq!((c.power_now().mode, c.power.mode), (crate::panel::PERFORMANCE, crate::panel::BALANCED));
+        assert!(c.power_now().managed && c.power.managed);
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(back == c);
+        c.active = 1;
+        assert_eq!(c.power_now().mode, crate::panel::BALANCED);
+        c.power_mut().mode = crate::panel::QUIET;
+        c.active = 0;
+        assert_eq!(c.power_now().mode, crate::panel::PERFORMANCE);
+        c.split_power(false);
+        assert_eq!(c.power_now().mode, crate::panel::QUIET);
     }
 
     #[test]

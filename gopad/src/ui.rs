@@ -383,7 +383,13 @@ impl App {
             for p in &mut c.presets { p.games.retain(|g| *g != a); }
             c.presets[i].games.push(a);
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
+        let text = match &c.presets[i].power {
+            Some(p) => format!("Потужність: своя, режим «{}»", p.mode_name()),
+            None => "Потужність: загальна. Свою можна ввімкнути в Пульті, «Потужність»".into(),
+        };
+        ui.label(RichText::new(text).size(14.0).color(MUTED));
+        ui.add_space(8.0);
         let half = vec2((w - GAP) / 2.0, 50.0);
         ui.horizontal(|ui| {
             if big(ui, half, "Створити копію", CARD, TEXT, 16.0).clicked() {

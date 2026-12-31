@@ -40,6 +40,7 @@ pub fn toggle_keyboard() {}
 pub fn toggle_panel() {}
 pub fn enable_gyro() {}
 pub fn start_hardware(_: crate::panel::Power) {}
+pub fn set_power(_: crate::panel::Power) {}
 pub fn show_keyboard() {}
 pub fn pick_file() -> Option<String> { None }
 pub fn already_running() -> bool { false }
