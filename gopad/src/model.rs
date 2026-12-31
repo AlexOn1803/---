@@ -196,6 +196,13 @@ impl Preset {
     }
 
     /// Чи потрібен віртуальний геймпад, щоб пресет працював повністю.
+    /// Прибирає стрілки з хрестовини: для вікон, які й самі її слухають, щоб крок не подвоювався.
+    pub fn without_arrows(&mut self) {
+        for (b, k) in [(Btn::Up, "Вгору"), (Btn::Down, "Вниз"), (Btn::Left, "Вліво"), (Btn::Right, "Вправо")] {
+            if self.map.get(&b) == Some(&Action::keys(&[k])) { self.map.insert(b, Action::Off); }
+        }
+    }
+
     pub fn needs_pad(&self) -> bool {
         let pad = |a: &Action| matches!(a, Action::Pad(_));
         self.map.iter().any(|(b, a)| pad(a) || (!b.is_extra() && *a != Action::Default))
@@ -214,6 +221,10 @@ pub struct Config {
     pub auto_switch: bool,
     /// Повна заміна геймпада через ViGEmBus і HidHide.
     pub virtual_pad: bool,
+    /// Разом із повною заміною ховати справжній геймпад (HidHide).
+    pub hide_pad: bool,
+    /// Не слати стрілки з хрестовини туди, де її вже розуміє сама Windows.
+    pub arrows_once: bool,
     /// Не давати Legion Space відкриватися кнопками Legion.
     pub block_legion_space: bool,
     /// Тип запуску служби Lenovo до вимкнення, щоб повернути як було.
@@ -241,7 +252,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             presets: default_presets(), active: 0, enabled: true, auto_switch: true,
-            virtual_pad: false, block_legion_space: false, legion_service_start: None,
+            virtual_pad: false, hide_pad: true, arrows_once: true, block_legion_space: false, legion_service_start: None,
             power: Default::default(), monitor: 0, vibration: 3, zoom: 1.0, version: VERSION,
         }
     }
@@ -382,6 +393,16 @@ pub fn default_presets() -> Vec<Preset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plain_dpad_arrows_are_left_to_windows() {
+        let mut p = default_presets().remove(1);
+        p.map.insert(Btn::Left, Action::keys(&["Alt", "Вліво"]));
+        let before = p.clone();
+        p.without_arrows();
+        for b in [Btn::Up, Btn::Down, Btn::Right] { assert_eq!(p.action(b), &Action::Off); }
+        for b in [Btn::Left, Btn::A, Btn::B] { assert_eq!(p.action(b), before.action(b)); }
+    }
 
     #[test]
     fn config_survives_json_and_all_default_keys_exist() {

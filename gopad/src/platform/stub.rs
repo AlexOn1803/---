@@ -15,13 +15,16 @@ impl Backend {
         (Input { buttons: at(0) as u32, lx: at(1), ly: at(2), ..Default::default() }, true)
     }
     pub fn apply(&mut self, _: &Output) {}
-    pub fn set_virtual(&mut self, on: bool) -> Result<(), String> {
-        if on { Err("Доступно лише у Windows".into()) } else { Ok(()) }
+    pub fn set_virtual(&mut self, hide: Option<bool>) -> Result<(), String> {
+        if hide.is_some() { Err("Доступно лише у Windows".into()) } else { Ok(()) }
     }
+    pub fn pad_alive(&self) -> bool { true }
+    pub fn is_hidden(&self) -> bool { false }
     pub fn diag(&self) -> Diag { Diag::default() }
 }
 
 pub fn foreground_exe() -> Foreground { Foreground::Unknown }
+pub fn shell_reads_dpad() -> bool { false }
 pub fn is_running(_: &str) -> bool { true }
 pub fn notify(_: &str) {}
 pub fn stay_fast() {}

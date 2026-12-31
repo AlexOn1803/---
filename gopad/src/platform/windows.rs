@@ -199,6 +199,9 @@ fn take(acc: &mut f32) -> i32 { let v = acc.trunc(); *acc -= v; v as i32 }
 // ---------- головне ----------
 
 pub struct Backend {
+    decoder: raw::Decoder,
+    pad_ok: bool,
+    hidden: bool,
     x: Option<XInput>,
     slot: Option<(u32, u16, u16)>,
     scanned: Option<Instant>,
@@ -218,7 +221,7 @@ impl Backend {
         let r = raw.clone();
         std::thread::spawn(move || raw_reader(r));
         Backend { x: XInput::load(), slot: None, scanned: None, raw, keys: vec![], mouse: vec![],
-            acc: [0.0; 4], pad: None, pad_slot: None }
+            acc: [0.0; 4], decoder: Default::default(), pad_ok: true, hidden: false, pad: None, pad_slot: None }
     }
 
     pub fn vibration(&mut self, level: u8) { RUMBLE.level.store(level as u32, Ordering::SeqCst); }
@@ -232,8 +235,8 @@ impl Backend {
     }
 
     fn poll_buttons(&mut self) -> (Input, bool) {
-        let raw = raw::buttons(&self.raw.lock().unwrap().report);
-        let Some(x) = &self.x else { return (raw_only(raw), raw.is_some()) };
+        let raw = self.decoder.read(&self.raw.lock().unwrap().report);
+        let Some(x) = &self.x else { return (raw.unwrap_or_default(), raw.is_some()) };
         if self.pad.is_some() && self.pad_slot.is_none() {
             self.pad_slot = self.pad.as_mut().and_then(|p| p.get_user_index().ok());
         }
@@ -242,19 +245,25 @@ impl Backend {
         let unsure = state.is_none() || self.slot.is_none_or(|s| s.1 != raw::VID);
         if unsure && self.scanned.is_none_or(|t| t.elapsed() > RESCAN) {
             self.scanned = Some(Instant::now());
-            // Поки невідомо, яке гніздо наше віртуальне, беремо лише впізнаний геймпад.
-            let blind = self.pad.is_some() && self.pad_slot.is_none();
+            // Щоб не прочитати власний віртуальний геймпад, беремо лише впізнаний,
+            // якщо гніздо віртуального невідоме або є службовий канал.
+            let blind = self.pad.is_some() && (self.pad_slot.is_none() || raw.is_some());
             self.slot = x.find(self.pad_slot).filter(|s| !blind || s.1 == raw::VID);
             state = self.slot.and_then(|s| x.state(s.0));
         }
         match state {
             Some(s) => {
                 let mut i = from_x(&s);
-                let extra = [Btn::LegionL, Btn::LegionR, Btn::Y1, Btn::Y2].iter().fold(0, |m, b| m | b.bit());
-                i.buttons |= raw.unwrap_or(0) & extra;
+                if let Some(raw) = raw {
+                    self.decoder.learn(&raw, &i);
+                    // Сховане XInput може віддавати порожнім, тому із заміною зводимо обидва канали.
+                    if self.pad.is_some() { return (raw::merge(raw, i), true); }
+                    let extra = [Btn::LegionL, Btn::LegionR, Btn::Y1, Btn::Y2].iter().fold(0, |m, b| m | b.bit());
+                    i.buttons |= raw.buttons & extra;
+                }
                 (i, true)
             }
-            None => (raw_only(raw), raw.is_some()),
+            None => (raw.unwrap_or_default(), raw.is_some()),
         }
     }
 
@@ -280,24 +289,32 @@ impl Backend {
         if !ev.is_empty() {
             unsafe { SendInput(ev.len() as u32, ev.as_ptr(), size_of::<INPUT>() as i32) };
         }
-        if let Some(p) = &mut self.pad { let _ = p.update(&to_x(&o.pad)); }
+        if let Some(p) = &mut self.pad { self.pad_ok = p.update(&to_x(&o.pad)).is_ok(); }
     }
 
-    /// Вмикає повну заміну: віртуальний геймпад для ігор, справжній приховано.
-    pub fn set_virtual(&mut self, on: bool) -> Result<(), String> {
-        if !on {
+    /// Чи приймає ViGEmBus натискання.
+    pub fn pad_alive(&self) -> bool { self.pad_ok }
+
+    pub fn is_hidden(&self) -> bool { self.hidden }
+
+    /// Вмикає повну заміну: `Some(true)` ще й ховає справжній геймпад, `None` вимикає все.
+    pub fn set_virtual(&mut self, hide: Option<bool>) -> Result<(), String> {
+        let Some(hide) = hide else {
             restore_pad();
+            self.hidden = false;
+            self.pad_ok = true;
             self.pad = None; // від’єднується сам
             if let Some(x) = &self.x { RUMBLE.play(x.set, 0, 0); }
             self.pad_slot = None;
             self.scanned = None;
             return Ok(());
-        }
+        };
+        let hide = hide && hidhide_cli().is_some();
         if self.pad.is_some() { return Ok(()); }
         let client = Client::connect().map_err(|e| format!("ViGEmBus не відповідає: {e}"))?;
         let mut pad = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
         // Спершу ховаємо справжній: якщо не вийде, гра не отримає два геймпади.
-        hide_physical()?;
+        if hide { hide_physical()?; }
         if let Err(e) = pad.plugin().and_then(|_| pad.wait_ready()) {
             restore_pad();
             return Err(format!("Не вдалося створити віртуальний геймпад: {e}"));
@@ -308,6 +325,7 @@ impl Backend {
             wait.spawn_thread(move |_, n| RUMBLE.play(set, n.large_motor, n.small_motor));
         }
         self.pad = Some(pad);
+        self.hidden = hide;
         self.slot = None;
         self.scanned = None;
         Ok(())
@@ -317,12 +335,6 @@ impl Backend {
         let r = self.raw.lock().unwrap();
         Diag { xinput: self.slot, raw_open: r.open, raw_report: r.report.clone(), devices: r.devices.clone() }
     }
-}
-
-fn raw_only(raw: Option<u32>) -> Input {
-    let b = raw.unwrap_or(0);
-    let on = |t: Btn| if b & t.bit() != 0 { 1.0 } else { 0.0 };
-    Input { buttons: b, lt: on(Btn::LT), rt: on(Btn::RT), ..Default::default() }
 }
 
 // ---------- HidHide ----------
@@ -425,6 +437,13 @@ pub fn foreground_exe() -> Foreground {
     unsafe { GetWindowThreadProcessId(h, &mut pid) };
     if pid == std::process::id() { return Foreground::Own; }
     exe_of(h).map_or(Foreground::Unknown, Foreground::Other)
+}
+
+/// Провідник і програми-«плитки» (Параметри, Магазин) у Windows 11 самі гортають хрестовиною.
+pub fn shell_reads_dpad() -> bool {
+    let mut name = [0u16; 64];
+    unsafe { GetClassNameW(GetForegroundWindow(), name.as_mut_ptr(), name.len() as i32) };
+    matches!(from_wide(&name).as_str(), "CabinetWClass" | "ApplicationFrameWindow")
 }
 
 /// Windows 11 сповільнює програми без видимого вікна; для геймпада це був би ривок.

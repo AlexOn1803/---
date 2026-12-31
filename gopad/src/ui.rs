@@ -395,10 +395,13 @@ impl App {
         let hint = if live.legion_space && c.block_legion_space { "Legion Space ще працює. Вимкніть і ввімкніть цей пункт знову" }
             else { "Кнопки Legion не відкриватимуть його. Режими живлення Lenovo в ньому теж стануть недоступні" };
         if toggle(ui, w, "Вимкнути Legion Space", hint, c.block_legion_space) { self.set_block(c, !c.block_legion_space); }
+        if toggle(ui, w, "Не подвоювати стрілки у Провіднику", "Windows сама гортає хрестовиною. Вимкніть, якщо там вона перестане діяти", c.arrows_once) {
+            c.arrows_once = !c.arrows_once;
+        }
         ui.add_space(8.0);
         heading(ui, "Повна заміна геймпада");
-        ui.label(RichText::new("Гра бачить лише те, що ви призначили, без старих натискань. Потрібні два безкоштовні \
-            драйвери. Після встановлення перезавантажте приставку.").size(14.0).color(MUTED));
+        ui.label(RichText::new("Гра бачить лише те, що ви призначили, без старих натискань. ViGEmBus створює \
+            новий геймпад, HidHide ховає від гри справжній. Після встановлення перезавантажте приставку.").size(14.0).color(MUTED));
         let half = (w - GAP) / 2.0;
         ui.horizontal(|ui| for (name, ok, url) in
             [("ViGEmBus", self.drivers.vigem, VIGEM_URL), ("HidHide", self.drivers.hidhide, HIDHIDE_URL)]
@@ -407,9 +410,14 @@ impl App {
                 self.note = platform::run(url, "").err();
             }
         });
-        let ready = self.drivers.vigem && self.drivers.hidhide;
-        let hint = if ready { "Вмикайте до запуску гри" } else { "Спершу встановіть обидва драйвери" };
+        let ready = self.drivers.vigem;
+        let hint = if ready { "Вмикайте до запуску гри" } else { "Спершу встановіть ViGEmBus" };
         if toggle(ui, w, "Повна заміна", hint, c.virtual_pad) && (ready || c.virtual_pad) { c.virtual_pad = !c.virtual_pad; }
+        let hides = c.hide_pad && self.drivers.hidhide;
+        let hint = if !self.drivers.hidhide { "Потрібен HidHide. Без нього гра бачить два геймпади" }
+            else if hides { "Вимкніть, якщо із заміною джойстик не працює" }
+            else { "Зараз гра бачить два геймпади, натискання можуть подвоюватися" };
+        if toggle(ui, w, "Ховати справжній геймпад", hint, hides) && self.drivers.hidhide { c.hide_pad = !c.hide_pad; }
         if let Some(e) = &live.error { ui.label(RichText::new(e).color(BAD)); }
         ui.horizontal(|ui| {
             if big(ui, vec2(half, 50.0), "Перевірити драйвери знову", CARD, TEXT, 15.0).clicked() { self.drivers = platform::drivers(); }

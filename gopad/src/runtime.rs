@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(4);
+/// Скільки чекати на геймпад після повної заміни; довше, ніж він прокидається зі сну.
+const PAD_LOST: Duration = Duration::from_secs(8);
 const LEGION_CHECK: Duration = Duration::from_millis(1500);
 
 /// Стан, який показує екран.
@@ -167,7 +169,8 @@ fn work(s: Arc<Shared>) {
     let mut slow = start - Duration::from_secs(1);
     let mut legion_at = slow;
     let mut legion_space = false;
-    let mut virtual_wanted = false;
+    let mut virtual_wanted = None;
+    let mut alive = start;
     let mut error = None;
     let mut gyro_ready = false;
 
@@ -177,7 +180,7 @@ fn work(s: Arc<Shared>) {
         let dt = (now - last).as_secs_f32().min(0.05);
         last = now;
 
-        let (enabled, preset, want) = {
+        let (enabled, mut preset, want, arrows_once) = {
             let c = s.config.lock().unwrap();
             backend.vibration(c.vibration);
             let name = &c.presets[c.active].name;
@@ -193,15 +196,28 @@ fn work(s: Arc<Shared>) {
                 active.1.clone_from(name);
             }
             active.0 = c.active;
-            (c.enabled, c.presets[c.active].clone(), c.virtual_pad && c.enabled)
+            (c.enabled, c.presets[c.active].clone(), (c.virtual_pad && c.enabled).then_some(c.hide_pad), c.arrows_once)
         };
         if want != virtual_wanted {
             virtual_wanted = want;
-            error = backend.set_virtual(want).err();
-            if error.is_some() { s.config.lock().unwrap().virtual_pad = false; }
+            alive = now;
+            let result = backend.set_virtual(None).and_then(|_| backend.set_virtual(want));
+            // Після збою перемикач вимикається сам; причина при цьому має лишитися на екрані.
+            if want.is_some() { error = result.err(); }
+            if want.is_some() && error.is_some() { s.config.lock().unwrap().virtual_pad = false; }
         }
 
         let (input, connected) = backend.poll();
+        // Краще два геймпади, ніж жодного: якщо із заміною немає живого сигналу, повертаємо як було.
+        if virtual_wanted.is_none() || (connected && backend.pad_alive()) { alive = now; }
+        if now - alive > PAD_LOST {
+            let _ = backend.set_virtual(None);
+            virtual_wanted = None;
+            s.config.lock().unwrap().virtual_pad = false;
+            error = Some("Повну заміну вимкнено: геймпад перестав відповідати. Справжній геймпад повернуто".into());
+        }
+        // Сховану хрестовину Windows не бачить, тож там стрілки потрібні.
+        if arrows_once && !backend.is_hidden() && platform::shell_reads_dpad() { preset.without_arrows(); }
         let gyro = connected && enabled && preset.gyro.mode != crate::model::GyroMode::Off;
         if gyro && !gyro_ready { platform::enable_gyro(); }
         gyro_ready = gyro;
@@ -251,7 +267,7 @@ fn work(s: Arc<Shared>) {
         live.legion_space = legion_space;
         live.input = input;
         live.connected = connected;
-        live.virtual_on = virtual_wanted && error.is_none();
+        live.virtual_on = virtual_wanted.is_some() && error.is_none();
         live.error.clone_from(&error);
         live.game.clone_from(&auto.program);
         live.save_error.clone_from(&save_error);
@@ -260,7 +276,7 @@ fn work(s: Arc<Shared>) {
     backend.apply(&Output::default());
     let last = auto.to_save(&s.config.lock().unwrap());
     if last != saved { let _ = last.save(); }
-    let _ = backend.set_virtual(false);
+    let _ = backend.set_virtual(None);
     s.stopped.store(true, Ordering::SeqCst);
 }
 
