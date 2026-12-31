@@ -492,10 +492,6 @@ pub fn pick_file() -> Option<String> {
 
 pub fn toggle_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 0, 0) }; }
 pub use hardware::enable_gyro;
-/// Потужність іншого пресета. Рівно те саме вдруге залізу не надсилається.
-pub fn set_power(p: crate::panel::Power) {
-    if p.managed && is_admin() { hardware::send(crate::panel::Cmd::Power(p)); }
-}
 pub fn start_hardware(power: crate::panel::Power) {
     hardware::start(power);
     // Якщо вікна вже створено, вони ще не бачили налаштувань; якщо ні – прочитають самі.
@@ -777,7 +773,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             if changed || w as u32 == PBT_APMRESUMEAUTOMATIC {
                 std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_secs(3));
-                    if let Some(s) = crate::runtime::shared() { hardware::reapply(s.config.lock().unwrap().power_now().clone()); }
+                    if let Some(s) = crate::runtime::shared() { hardware::reapply(s.config.lock().unwrap().power.clone()); }
                     if crate::runtime::shared().is_some_and(|s| { let c = s.config.lock().unwrap(); c.presets[c.active].gyro.mode != crate::model::GyroMode::Off }) { enable_gyro(); }
                 });
             }

@@ -27,7 +27,7 @@ fn main() -> eframe::Result {
     platform::start_tray();
     platform::refresh_autostart();
     let shared = runtime::start(model::Config::load());
-    platform::start_hardware(shared.config.lock().unwrap().power_now().clone());
+    platform::start_hardware(shared.config.lock().unwrap().power.clone());
     let hidden = std::env::args().any(|a| a == "--hidden");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(TITLE)

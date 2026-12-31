@@ -152,11 +152,6 @@ impl AutoSwitch {
     }
 }
 
-fn own_power(c: &Config) -> Option<String> {
-    let p = &c.presets[c.active];
-    p.power.as_ref().map(|_| p.name.clone())
-}
-
 fn work(s: Arc<Shared>) {
     platform::stay_fast();
     let mut guide_until = Instant::now();
@@ -166,7 +161,7 @@ fn work(s: Arc<Shared>) {
     let mut auto = AutoSwitch::new(&first);
     let mut active = (first.active, first.presets[first.active].name.clone());
     let mut saved = first.clone();
-    let mut pending = first.clone();
+    let mut pending = first;
     let mut own_window = false;
     let mut save_error = None;
     let start = Instant::now();
@@ -178,8 +173,6 @@ fn work(s: Arc<Shared>) {
     let mut alive = start;
     let mut error = None;
     let mut gyro_ready = false;
-    // Чия потужність діє: назва пресета з власною або нічого, коли загальна.
-    let mut power_of = own_power(&first);
 
     while !s.stop.load(Ordering::SeqCst) {
         std::thread::sleep(TICK);
@@ -203,12 +196,6 @@ fn work(s: Arc<Shared>) {
                 active.1.clone_from(name);
             }
             active.0 = c.active;
-            // Перемикання між пресетами без власної потужності нічого не змінює.
-            let owner = own_power(&c);
-            if owner != power_of {
-                platform::set_power(c.power_now().clone());
-                power_of = owner;
-            }
             (c.enabled, c.current(), (c.virtual_pad && c.enabled).then_some(c.hide_pad), c.arrows_once)
         };
         if want != virtual_wanted {

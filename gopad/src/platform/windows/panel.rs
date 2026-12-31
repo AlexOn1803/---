@@ -267,14 +267,14 @@ fn layout(p: &Panel) -> (Vec<Item>, f32) {
     let (legion_running, virtual_on) = { let l = s.live.lock().unwrap(); (l.legion_space, l.virtual_on) };
     let links = links::snapshot();
     let c = s.config.lock().unwrap();
-    let mut power = p.curve.clone().unwrap_or_else(|| c.power_now().clone());
+    let mut power = p.curve.clone().unwrap_or_else(|| c.power.clone());
     if let Some((Slide::Watts(i), v)) = p.slide {
         power.watts = hw.watts.unwrap_or(power.watts);
         power.set_watts(i, v);
         hw.watts = Some(power.watts);
     }
     let v = View { hw: &hw, power: &power, presets: c.presets.iter().map(|p| p.name.as_str()).collect(), active: c.active,
-        monitor: c.monitor, vibration: c.vibration, own_power: c.presets[c.active].power.is_some(), virtual_on, gyro: &c.presets[c.active].gyro, asked: p.asked(),
+        monitor: c.monitor, vibration: c.vibration, virtual_on, gyro: &c.presets[c.active].gyro, asked: p.asked(),
         enabled: c.enabled, legion_space: legion_running && !c.block_legion_space,
         page: p.page.as_ref(), links: &links, typed: &p.typed, reveal: p.reveal, tiles: &c.tiles };
     let (mut items, height) = panel::build(p.tab, &v);
@@ -289,28 +289,13 @@ fn max_scroll(p: &Panel, height: f32, view: f32) -> f32 { (height - view / p.sca
 // ---------- дії ----------
 
 /// Змінює живлення так, щоб відштовхнутися від справжнього стану приставки.
-/// Записує те, що діє зараз: режим міг змінити й хтось інший, наприклад Legion Space.
-fn sync_power(p: &mut panel::Power) {
-    let hw = hardware::snapshot();
-    if let Some(m) = hw.mode { p.mode = m; }
-    if !p.managed { if let Some(w) = hw.watts { p.watts = w; } }
-}
-
-fn own_power(on: bool) {
-    let Some(s) = crate::runtime::shared() else { return };
-    let mut c = s.config.lock().unwrap();
-    if on { sync_power(&mut c.power); }
-    c.split_power(on);
-    let p = c.power_now().clone();
-    drop(c);
-    hardware::send(Cmd::Power(p));
-}
-
 fn edit_power(f: impl FnOnce(&mut panel::Power)) {
     let Some(s) = crate::runtime::shared() else { return };
+    let hw = hardware::snapshot();
     let mut c = s.config.lock().unwrap();
-    let p = c.power_mut();
-    sync_power(p);
+    let p = &mut c.power;
+    if let Some(m) = hw.mode { p.mode = m; }
+    if !p.managed { if let Some(w) = hw.watts { p.watts = w; } }
     f(p);
     p.managed = true;
     let p = p.clone();
@@ -335,7 +320,6 @@ unsafe fn act(h: HWND, a: Act) {
     match a {
         Act::Do(c) => { if matches!(c, Cmd::Wifi(true) | Cmd::Bluetooth(true)) && with(|p| p.page.is_some()) == Some(true) { links::search_soon(); } hardware::send(c) }
         Act::Mode(m) => edit_power(|p| p.mode = m),
-        Act::OwnPower(on) => own_power(on),
         Act::Fan(f) => edit_power(|p| p.fan = f),
         Act::Preset(i) => { let mut c = s.config.lock().unwrap(); if i < c.presets.len() { c.active = i; } }
         Act::Monitor(n) => { s.config.lock().unwrap().monitor = n; monitor::apply(); }
@@ -445,7 +429,7 @@ fn slide(p: &mut Panel, id: Slide, v: u32, done: bool) {
 fn bend(p: &mut Panel, item: &Item, x: f32, y: f32, point: Option<usize>) -> usize {
     let (near, v) = panel::curve_at(item, x, y);
     let n = point.unwrap_or(near);
-    let start = p.curve.take().or_else(|| crate::runtime::shared().map(|s| s.config.lock().unwrap().power_now().safe(true)));
+    let start = p.curve.take().or_else(|| crate::runtime::shared().map(|s| s.config.lock().unwrap().power.safe(true)));
     if let Some(mut c) = start {
         c.set_curve(n, v);
         p.curve = Some(c);

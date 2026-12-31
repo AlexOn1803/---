@@ -42,11 +42,7 @@ impl Default for Power {
     }
 }
 
-const MODES: [(u32, &str); 4] = [(QUIET, "Тихий"), (BALANCED, "Баланс"), (PERFORMANCE, "Потужний"), (CUSTOM, "Свій")];
-
 impl Power {
-    pub fn mode_name(&self) -> &'static str { MODES.iter().find(|m| m.0 == self.mode).map_or("?", |m| m.1) }
-
     /// Значення, які безпечно надсилати залізу.
     pub fn safe(&self, ac: bool) -> Power {
         let mut p = self.clone();
@@ -256,8 +252,6 @@ pub enum Slide { Watts(usize), Brightness, Volume, Sleep, Gyro }
 pub enum Act {
     Do(Cmd), Mode(u32), Fan(Fan), Preset(usize), Tile(Tile), Own(Action),
     Monitor(u8), Vibration(u8), Gyro(Gyro),
-    /// Власна потужність активного пресета.
-    OwnPower(bool),
     OpenApp, Elevate, BlockLegion, End(End),
     /// Відкрити сторінку Wi-Fi чи Bluetooth; None – назад до плиток.
     Page(Option<Page>),
@@ -314,8 +308,6 @@ pub struct View<'a> {
     pub legion_space: bool,
     pub monitor: u8,
     pub vibration: u8,
-    /// Активний пресет має власну потужність.
-    pub own_power: bool,
     /// Увімкнено «Повну заміну»: гра бачить віртуальний геймпад.
     pub virtual_on: bool,
     pub gyro: &'a Gyro,
@@ -417,10 +409,7 @@ fn power(c: &mut Column, v: &View) {
         return c.button("Перезапустити GoPad з правами", Act::Elevate);
     }
     let Some(mode) = hw.mode else { return c.note("Приставка не відповідає на запит режиму. Спробуйте відкрити меню ще раз.", true) };
-    c.toggle("Окремо для цього пресета", v.own_power, Act::OwnPower(!v.own_power));
-    let name = v.presets.get(v.active).copied().unwrap_or_default();
-    c.note(&if v.own_power { format!("Діє лише з пресетом «{name}».") } else { "Діє для всіх пресетів без власної потужності.".into() }, false);
-    c.choice(MODES
+    c.choice([(QUIET, "Тихий"), (BALANCED, "Баланс"), (PERFORMANCE, "Потужний"), (CUSTOM, "Свій")]
         .map(|(m, t)| (t.into(), m == mode, Act::Mode(m))).to_vec());
     if mode == CUSTOM {
         c.note(if hw.ac { "Живлення від мережі" } else { "Живлення від батареї: межі нижчі" }, false);
@@ -846,7 +835,7 @@ mod tests {
 
     fn view<'a>(hw: &'a Hw, p: &'a Power) -> View<'a> {
         View { hw, power: p, presets: vec!["Геймпад", "Стіл"], active: 0, enabled: true, legion_space: true,
-            monitor: 3, vibration: 3, own_power: false, virtual_on: true, gyro: &GYRO, asked: None, page: None, links: LINKS.get_or_init(crate::links::demo), typed: "", reveal: false, tiles: STD.get_or_init(some_tiles) }
+            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO, asked: None, page: None, links: LINKS.get_or_init(crate::links::demo), typed: "", reveal: false, tiles: STD.get_or_init(some_tiles) }
     }
 
     static STD: std::sync::OnceLock<Vec<Quick>> = std::sync::OnceLock::new();
