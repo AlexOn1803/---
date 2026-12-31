@@ -1,4 +1,7 @@
+mod draw;
+mod hardware;
 mod keyboard;
+mod panel;
 
 use super::{Diag, Drivers, Foreground};
 use crate::engine::{Input, Output};
@@ -432,6 +435,8 @@ pub fn pick_file() -> Option<String> {
 }
 
 pub fn toggle_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 0, 0) }; }
+pub use hardware::start as start_hardware;
+pub fn toggle_panel() { unsafe { PostMessageW(tray_window(), WM_PANEL, 0, 0) }; }
 pub fn show_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 1, 0) }; }
 
 pub fn is_admin() -> bool { unsafe { IsUserAnAdmin() != 0 } }
@@ -448,7 +453,37 @@ fn reg(args: &[&str]) -> bool {
     Command::new("reg.exe").args(args).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
 }
 
-pub fn autostart() -> bool { reg(&["query", RUN_KEY, "/v", "GoPad"]) }
+fn schtasks(args: &[&str]) -> bool {
+    Command::new("schtasks.exe").args(args).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
+}
+
+/// Автозапуск із правами адміністратора: завдання Windows, що не питає дозволу щоразу.
+fn has_task() -> bool { schtasks(&["/Query", "/TN", "GoPad"]) }
+
+fn task_xml(exe: &str, user: &str) -> String {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let (exe, user) = (esc(exe), esc(user));
+    format!(r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+<Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
+<Actions Context="Author"><Exec><Command>"{exe}"</Command><Arguments>--hidden</Arguments></Exec></Actions>
+</Task>"#)
+}
+
+fn create_task(exe: &str) -> bool {
+    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
+    // Тека програми, а не спільна тимчасова: файл описує запуск із повними правами.
+    let file = Config::dir().join("autostart.xml");
+    let _ = std::fs::create_dir_all(Config::dir());
+    let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(task_xml(exe, &user).encode_utf16()).flat_map(u16::to_le_bytes).collect();
+    let ok = std::fs::write(&file, bytes).is_ok() && schtasks(&["/Create", "/TN", "GoPad", "/XML", &file.to_string_lossy(), "/F"]);
+    let _ = std::fs::remove_file(file);
+    ok
+}
+
+pub fn autostart() -> bool { reg(&["query", RUN_KEY, "/v", "GoPad"]) || has_task() }
 
 /// Файл кожної версії має свою назву, тож автозапуск переводимо на ту, яку відкрили останньою.
 pub fn refresh_autostart() { std::thread::spawn(|| if autostart() { let _ = set_autostart(true); }); }
@@ -456,6 +491,14 @@ pub fn refresh_autostart() { std::thread::spawn(|| if autostart() { let _ = set_
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let cmd = format!("\"{}\" --hidden", exe.display());
+    if is_admin() {
+        // Обидва способи разом запускали б програму двічі.
+        if has_task() && !on && !schtasks(&["/Delete", "/TN", "GoPad", "/F"]) { return Err("Не вдалося змінити автозапуск".into()); }
+        if on && create_task(&exe.to_string_lossy()) { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]); return Ok(()); }
+        if !on { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]); return Ok(()); }
+    } else if has_task() {
+        return Err("Автозапуск має права адміністратора. Щоб змінити його, перезапустіть GoPad як адміністратор".into());
+    }
     let ok = if on { reg(&["add", RUN_KEY, "/v", "GoPad", "/t", "REG_SZ", "/d", &cmd, "/f"]) }
         else { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]) };
     if ok { Ok(()) } else { Err("Не вдалося змінити автозапуск".into()) }
@@ -562,6 +605,7 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_TOAST: u32 = WM_APP + 3;
 const WM_KEYBOARD: u32 = WM_APP + 4;
+const WM_PANEL: u32 = WM_APP + 5;
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn main_window() -> HWND { unsafe { FindWindowW(std::ptr::null(), wide(crate::TITLE).as_ptr()) } }
@@ -656,10 +700,25 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_SHOW => show_window(),
         WM_TOAST => show_toast(),
         WM_KEYBOARD => keyboard::toggle(w == 1),
+        WM_PANEL => panel::toggle(),
+        // Після сну й зміни живлення прошивка скидає вибрані вати.
+        WM_POWERBROADCAST if w as u32 == PBT_APMRESUMEAUTOMATIC || w as u32 == PBT_APMPOWERSTATUSCHANGE => {
+            static LAST: Mutex<Option<bool>> = Mutex::new(None);
+            let ac = hardware::on_ac();
+            let changed = LAST.lock().unwrap().replace(ac).is_some_and(|l| l != ac);
+            if changed || w as u32 == PBT_APMRESUMEAUTOMATIC {
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(3));
+                    if let Some(s) = crate::runtime::shared() { hardware::reapply(s.config.lock().unwrap().power.clone()); }
+                });
+            }
+            return 1;
+        }
         WM_TRAY if l as u32 == WM_LBUTTONUP => show_window(),
         WM_TRAY if l as u32 == WM_RBUTTONUP => {
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, 1, wide("Відкрити").as_ptr());
+            AppendMenuW(menu, MF_STRING, 4, wide("Праве меню").as_ptr());
             AppendMenuW(menu, MF_STRING, 3, wide("Клавіатура").as_ptr());
             AppendMenuW(menu, MF_STRING, 2, wide("Вийти").as_ptr());
             let mut p = POINT { x: 0, y: 0 };
@@ -667,7 +726,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             SetForegroundWindow(h);
             let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, h, std::ptr::null());
             DestroyMenu(menu);
-            match cmd { 1 => show_window(), 2 => quit(), 3 => keyboard::toggle(false), _ => {} }
+            match cmd { 1 => show_window(), 2 => quit(), 3 => keyboard::toggle(false), 4 => panel::toggle(), _ => {} }
         }
         // Вихід із системи: повертаємо геймпад, доки є час.
         WM_ENDSESSION if w != 0 => quit(),
@@ -681,11 +740,13 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
 
 const TOAST_CLASS: &str = "GoPadToast";
 const TOAST_MS: u32 = 2000;
-static TOAST: Mutex<String> = Mutex::new(String::new());
+static TOAST: Mutex<(&str, String)> = Mutex::new(("", String::new()));
 
 /// Показує назву пресета вгорі екрана. Не забирає фокус у гри й пропускає дотики.
-pub fn notify(preset: &str) {
-    *TOAST.lock().unwrap() = preset.into();
+pub fn notify(preset: &str) { toast("Пресет", preset); }
+
+fn toast(title: &'static str, text: &str) {
+    *TOAST.lock().unwrap() = (title, text.into());
     unsafe { PostMessageW(tray_window(), WM_TOAST, 0, 0) };
 }
 
@@ -719,7 +780,7 @@ unsafe fn show_toast() {
     SetWindowPos(h, HWND_TOPMOST, r.left, r.top, 1, 1, SWP_NOACTIVATE);
     let px = |v: i32| v * GetDpiForWindow(h).max(96) as i32 / 96;
 
-    let name = wide(&TOAST.lock().unwrap());
+    let name = wide(&TOAST.lock().unwrap().1);
     let dc = GetDC(h);
     let font = toast_font(px(24), 600);
     let old = SelectObject(dc, font);
@@ -750,8 +811,8 @@ unsafe extern "system" fn toast_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             FillRect(dc, &r, bg);
             DeleteObject(bg);
             SetBkMode(dc, TRANSPARENT as _);
-            let name = TOAST.lock().unwrap().clone();
-            for (text, size, weight, color, top) in [("Пресет", 15, 400, 0x00BC_B0A4, 10), (name.as_str(), 24, 600, 0x004D_9DFF, 30)] {
+            let (title, name) = TOAST.lock().unwrap().clone();
+            for (text, size, weight, color, top) in [(title, 15, 400, 0x00BC_B0A4, 10), (name.as_str(), 24, 600, 0x004D_9DFF, 30)] {
                 let font = toast_font(px(size), weight);
                 let old = SelectObject(dc, font);
                 SetTextColor(dc, color);
@@ -781,7 +842,9 @@ pub fn start_tray() {
             std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         add_tray(h);
         create_toast(inst);
+        draw::init();
         keyboard::create(inst);
+        panel::create(inst);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);
@@ -825,5 +888,14 @@ mod tests {
         b.apply(&Output::default());
         std::thread::sleep(Duration::from_millis(100));
         assert!(!down());
+    }
+}
+
+#[cfg(test)]
+mod autostart_tests {
+    #[test]
+    fn autostart_task_escapes_the_path() {
+        let x = super::task_xml(r"C:\A & B\GoPad.exe", r"PC\me");
+        assert!(x.contains(r#"<Command>"C:\A &amp; B\GoPad.exe"</Command>"#) && x.contains("HighestAvailable"));
     }
 }

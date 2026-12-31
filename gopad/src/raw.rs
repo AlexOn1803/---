@@ -7,6 +7,8 @@ pub const VID: u16 = 0x1A86;
 pub const PIDS: [u16; 2] = [0xE310, 0xE311];
 pub const USAGE_PAGE: u16 = 0xFFA0;
 pub const INTERFACE: i32 = 6;
+/// Інтерфейс налаштувань: підсвітка, сенсорна панель, сон.
+pub const CONFIG_INTERFACE: i32 = 3;
 
 const MAP: [(usize, u8, Btn); 20] = [
     (0, 0x01, Btn::LegionL), (0, 0x02, Btn::LegionR), (0, 0x04, Btn::L3), (0, 0x08, Btn::R3),

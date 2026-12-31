@@ -156,6 +156,7 @@ impl eframe::App for App {
             if c.active == before.active && s.active < c.presets.len() && c.presets.len() == before.presets.len() {
                 c.active = s.active;
             }
+            c.power = s.power.clone(); // його змінює лише праве меню
             *s = c;
         }
         ctx.request_repaint_after(Duration::from_millis(if ctx.input(|i| i.focused) { 40 } else { 500 }));
@@ -198,7 +199,11 @@ impl App {
             c.active = c.presets.len() - 1;
             self.open_tab(Tab::Preset);
         }
-        if big(ui, vec2(w, TOUCH), "Клавіатура", CARD, TEXT, 16.0).clicked() { platform::toggle_keyboard(); }
+        let half = (w - GAP) / 2.0;
+        ui.horizontal(|ui| {
+            if big(ui, vec2(half, TOUCH), "Клавіатура", CARD, TEXT, 14.0).clicked() { platform::toggle_keyboard(); }
+            if big(ui, vec2(half, TOUCH), "Меню", CARD, TEXT, 14.0).clicked() { platform::toggle_panel(); }
+        });
         ui.label(RichText::new(format!("Версія {}", crate::VERSION)).size(13.0).color(MUTED));
     }
 
@@ -425,16 +430,11 @@ impl App {
         }
     }
 
-    /// Windows при цьому просить дозвіл адміністратора: у Legion Space є своя служба.
+    /// Тримати конфігурацію заблокованою тут не можна: її змінює сама функція.
     fn set_block(&mut self, c: &mut Config, block: bool) {
-        if block {
-            // Уже вимкнену службу не запамʼятовуємо, інакше її не вдалося б повернути.
-            if let Some(s) = platform::legion_service_start().filter(|s| *s != 4) { c.legion_service_start = Some(s); }
-        }
-        match platform::set_legion_space(!block, c.legion_service_start) {
-            Ok(()) => { c.block_legion_space = block; self.note = None; }
-            Err(e) => self.note = Some(e),
-        }
+        self.note = crate::runtime::block_legion_space(block).err();
+        let now = self.shared.config.lock().unwrap();
+        (c.block_legion_space, c.legion_service_start) = (now.block_legion_space, now.legion_service_start);
     }
 
     // ---------- комбінація ----------
@@ -527,7 +527,7 @@ impl App {
             }
             Kind::Run => self.run_editor(ui, &mut action),
             Kind::App => ui.horizontal_wrapped(|ui| {
-                for (a, name) in [(Action::ShowApp, "Відкрити / сховати GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::NextPreset, "Наступний пресет".into())]
+                for (a, name) in [(Action::ShowApp, "Відкрити / сховати GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::Panel, "Праве меню".into()), (Action::NextPreset, "Наступний пресет".into())]
                     .into_iter().chain(names.iter().map(|n| (Action::Preset(n.clone()), format!("Пресет «{n}»"))))
                 {
                     if choice(ui, vec2(260.0, 54.0), &name, action == a).clicked() { action = a; }

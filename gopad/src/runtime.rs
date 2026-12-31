@@ -29,6 +29,8 @@ pub struct Shared {
     pub live: Mutex<Live>,
     /// Екран чекає на кнопки для комбінації – дії тимчасово не виконуються.
     pub capture: AtomicBool,
+    /// Натиснути кнопку Xbox на віртуальному геймпаді.
+    pub guide: AtomicBool,
     stop: AtomicBool,
     stopped: AtomicBool,
 }
@@ -38,12 +40,28 @@ static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
 pub fn start(config: Config) -> Arc<Shared> {
     let shared = Arc::new(Shared {
         config: Mutex::new(config), live: Default::default(), capture: AtomicBool::new(false),
+        guide: AtomicBool::new(false),
         stop: AtomicBool::new(false), stopped: AtomicBool::new(false),
     });
     let _ = SHARED.set(shared.clone());
     let s = shared.clone();
     std::thread::spawn(move || work(s));
     shared
+}
+
+pub fn shared() -> Option<&'static Arc<Shared>> { SHARED.get() }
+
+/// Вимикає або вмикає Legion Space. Windows просить дозвіл адміністратора: у нього є своя служба.
+pub fn block_legion_space(block: bool) -> Result<(), String> {
+    let Some(s) = SHARED.get() else { return Ok(()) };
+    let mut start = s.config.lock().unwrap().legion_service_start;
+    // Уже вимкнену службу не запамʼятовуємо, інакше її не вдалося б повернути.
+    if block { start = platform::legion_service_start().filter(|s| *s != 4).or(start); }
+    platform::set_legion_space(!block, start)?;
+    let mut c = s.config.lock().unwrap();
+    c.block_legion_space = block;
+    c.legion_service_start = start;
+    Ok(())
 }
 
 /// Відпускає всі клавіші й зупиняє потік перед виходом.
@@ -134,6 +152,7 @@ impl AutoSwitch {
 
 fn work(s: Arc<Shared>) {
     platform::stay_fast();
+    let mut guide_until = Instant::now();
     let mut backend = Backend::new();
     let mut engine = Engine::default();
     let first = s.config.lock().unwrap().clone();
@@ -186,6 +205,8 @@ fn work(s: Arc<Shared>) {
             // Геймпад при цьому лишається звичайним геймпадом.
             out = Output { pad: input, ..Default::default() };
         }
+        if s.guide.swap(false, Ordering::SeqCst) { guide_until = now + Duration::from_millis(120); }
+        if now < guide_until { out.pad.buttons |= crate::model::Btn::Guide.bit(); }
         backend.apply(&out);
         for e in out.events.drain(..) { handle(&s, e, &mut error); }
 
@@ -243,6 +264,7 @@ fn handle(s: &Shared, e: Event, error: &mut Option<String>) {
         Event::Run { path, args } => *error = platform::run(&path, &args).err(),
         Event::ShowApp => platform::toggle_window(),
         Event::Keyboard => platform::toggle_keyboard(),
+        Event::Panel => platform::toggle_panel(),
         Event::NextPreset => {
             let mut c = s.config.lock().unwrap();
             c.active = (c.active + 1) % c.presets.len();

@@ -33,6 +33,8 @@ pub fn refresh_autostart() {}
 pub fn is_admin() -> bool { false }
 pub fn restart_as_admin() {}
 pub fn toggle_keyboard() {}
+pub fn toggle_panel() {}
+pub fn start_hardware(_: crate::panel::Power) {}
 pub fn show_keyboard() {}
 pub fn pick_file() -> Option<String> { None }
 pub fn already_running() -> bool { false }

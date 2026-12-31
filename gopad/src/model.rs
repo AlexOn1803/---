@@ -79,6 +79,8 @@ pub enum Action {
     ShowApp,
     /// Показати або сховати екранну клавіатуру.
     Keyboard,
+    /// Показати або сховати праве меню.
+    Panel,
 }
 
 impl Action {
@@ -103,12 +105,13 @@ impl Action {
             Action::NextPreset => "Наступний пресет".into(),
             Action::ShowApp => "Відкрити / сховати GoPad".into(),
             Action::Keyboard => "Екранна клавіатура".into(),
+            Action::Panel => "Праве меню".into(),
         }
     }
 
     /// Разова дія: спрацьовує один раз, а не тримається разом із кнопкою.
     pub fn is_one_shot(&self) -> bool {
-        matches!(self, Action::Run { .. } | Action::Preset(_) | Action::NextPreset | Action::ShowApp | Action::Keyboard)
+        matches!(self, Action::Run { .. } | Action::Preset(_) | Action::NextPreset | Action::ShowApp | Action::Keyboard | Action::Panel)
     }
 }
 
@@ -194,13 +197,15 @@ pub struct Config {
     pub block_legion_space: bool,
     /// Тип запуску служби Lenovo до вимкнення, щоб повернути як було.
     pub legion_service_start: Option<u32>,
+    /// Режим, вати й вентилятор, вибрані в правому меню.
+    pub power: crate::panel::Power,
     pub zoom: f32,
     /// Версія стандартних призначень; у файлах першого випуску поля немає.
     #[serde(default)]
     pub version: u32,
 }
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// Кожна версія налаштувань має свій файл, тож стару програму можна запустити знову.
 fn file_name(version: u32) -> String {
@@ -212,7 +217,7 @@ impl Default for Config {
         Config {
             presets: default_presets(), active: 0, enabled: true, auto_switch: true,
             virtual_pad: false, block_legion_space: false, legion_service_start: None,
-            zoom: 1.0, version: VERSION,
+            power: Default::default(), zoom: 1.0, version: VERSION,
         }
     }
 }
@@ -256,13 +261,17 @@ impl Config {
     }
 
     /// Версія 1: GoPad відкриває View, а не Legion L. Версія 2: Legion R – клавіатура GoPad замість
-    /// клавіатури Windows. Власні призначення людини не чіпаємо.
+    /// клавіатури Windows. Версія 3: Legion R – праве меню, а клавіатура переїхала на вільну Legion L. Власні призначення людини не чіпаємо.
     fn migrate(&mut self) -> bool {
         if self.version >= VERSION { return false; }
         for p in &mut self.presets {
             if *p.action(Btn::LegionR) == Action::keys(&["Win", "Ctrl", "O"]) { p.map.insert(Btn::LegionR, Action::Keyboard); }
+            if self.version == 0 && *p.action(Btn::LegionL) == Action::ShowApp { p.map.insert(Btn::LegionL, Action::Off); }
+            if *p.action(Btn::LegionR) == Action::Keyboard {
+                p.map.insert(Btn::LegionR, Action::Panel);
+                if *p.action(Btn::LegionL) == Action::Off { p.map.insert(Btn::LegionL, Action::Keyboard); }
+            }
             if self.version >= 1 { continue; }
-            if *p.action(Btn::LegionL) == Action::ShowApp { p.map.insert(Btn::LegionL, Action::Off); }
             let old = [Action::Default, Action::keys(&["Alt", "Tab"]), Action::keys(&["Tab"])];
             if old.contains(p.action(Btn::View)) { p.map.insert(Btn::View, Action::ShowApp); }
         }
@@ -302,8 +311,8 @@ impl Config {
 pub fn common(name: &str) -> Preset {
     let mut p = Preset { name: name.into(), ..Default::default() };
     p.map.insert(Btn::View, Action::ShowApp);
-    p.map.insert(Btn::LegionL, Action::Off);
-    p.map.insert(Btn::LegionR, Action::Keyboard);
+    p.map.insert(Btn::LegionL, Action::Keyboard);
+    p.map.insert(Btn::LegionR, Action::Panel);
     p.combos = vec![
         Combo { buttons: vec![Btn::LegionL, Btn::X], action: Action::keys(&["Win", "PrtSc"]) },
         Combo { buttons: vec![Btn::LegionL, Btn::Y], action: Action::keys(&["Ctrl", "Shift", "Esc"]) },
@@ -384,17 +393,18 @@ mod tests {
         assert_eq!((get(1, Btn::LegionL), get(1, Btn::View)), (Action::keys(&["Q"]), Action::keys(&["M"])));
         assert_eq!(get(2, Btn::View), Action::ShowApp);
         for p in default_presets() {
-            assert_eq!((p.action(Btn::View), p.action(Btn::LegionL)), (&Action::ShowApp, &Action::Off));
+            assert_eq!((p.action(Btn::View), p.action(Btn::LegionL)), (&Action::ShowApp, &Action::Keyboard));
         }
     }
 
     #[test]
-    fn version_1_gets_keyboard_but_view_stays_as_set() {
+    fn version_1_gets_panel_but_view_stays_as_set() {
         let mut c: Config = serde_json::from_str(r#"{"version":1,"presets":[
             {"name":"a","map":{"LegionR":{"Keys":["Win","Ctrl","O"]}}},
             {"name":"b","map":{"LegionR":"Off","View":{"Keys":["Tab"]}}}]}"#).unwrap();
         assert!(c.migrate());
-        assert_eq!(*c.presets[0].action(Btn::LegionR), Action::Keyboard);
+        assert_eq!(*c.presets[0].action(Btn::LegionR), Action::Panel);
+        assert_eq!(*c.presets[0].action(Btn::LegionL), Action::Default); // не чіпали – отже, вибір людини
         assert_eq!(*c.presets[0].action(Btn::View), Action::Default);
         assert_eq!(*c.presets[1].action(Btn::LegionR), Action::Off);
         assert_eq!(*c.presets[1].action(Btn::View), Action::keys(&["Tab"]));
@@ -407,14 +417,27 @@ mod tests {
         let old = r#"{"version":1,"presets":[{"name":"Мій"}]}"#;
         std::fs::write(dir.join("config.json"), old).unwrap();
         assert_eq!(Config::load_from(&dir).presets[0].name, "Мій");
-        std::fs::write(dir.join("config-2.json"), r#"{"version":2,"presets":[{"name":"Новий"}]}"#).unwrap();
+        std::fs::write(dir.join("config-3.json"), r#"{"version":3,"presets":[{"name":"Новий"}]}"#).unwrap();
         assert_eq!(Config::load_from(&dir).presets[0].name, "Новий");
         // Зіпсований новий файл: беремо старий, а зіпсований зберігаємо.
-        std::fs::write(dir.join("config-2.json"), "{").unwrap();
+        std::fs::write(dir.join("config-3.json"), "{").unwrap();
         assert_eq!(Config::load_from(&dir).presets[0].name, "Мій");
-        assert!(dir.join("config-2.broken.json").exists());
+        assert!(dir.join("config-3.broken.json").exists());
         assert_eq!(std::fs::read_to_string(dir.join("config.json")).unwrap(), old);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn version_2_moves_keyboard_to_free_legion_l() {
+        let mut c: Config = serde_json::from_str(r#"{"version":2,"presets":[
+            {"name":"a","map":{"LegionL":"Off","LegionR":"Keyboard"}},
+            {"name":"b","map":{"LegionL":{"Keys":["Q"]},"LegionR":"Keyboard"}},
+            {"name":"c","map":{"LegionL":"Off","LegionR":{"Keys":["E"]}}}]}"#).unwrap();
+        assert!(c.migrate() && !c.migrate());
+        let get = |i: usize| (c.presets[i].action(Btn::LegionL).clone(), c.presets[i].action(Btn::LegionR).clone());
+        assert_eq!(get(0), (Action::Keyboard, Action::Panel));
+        assert_eq!(get(1), (Action::keys(&["Q"]), Action::Panel));
+        assert_eq!(get(2), (Action::Off, Action::keys(&["E"])));
     }
 
     #[test]

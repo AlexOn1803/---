@@ -36,6 +36,7 @@ pub enum Event {
     NextPreset,
     ShowApp,
     Keyboard,
+    Panel,
 }
 
 #[derive(Clone, Default)]
@@ -207,6 +208,7 @@ impl Engine {
             Action::NextPreset if edge => out.events.push(Event::NextPreset),
             Action::ShowApp if edge => out.events.push(Event::ShowApp),
             Action::Keyboard if edge => out.events.push(Event::Keyboard),
+            Action::Panel if edge => out.events.push(Event::Panel),
             _ => {}
         }
     }
