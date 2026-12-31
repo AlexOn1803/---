@@ -126,6 +126,9 @@ pub struct Stick {
     pub speed: f32,
     /// Мертва зона, 0…0.5.
     pub deadzone: f32,
+    /// Інверсія: міняє місцями вгору й вниз або вліво й вправо.
+    pub flip_y: bool,
+    pub flip_x: bool,
     /// Дії для вгору, вниз, вліво, вправо в режимі `Keys`.
     pub dirs: [Action; 4],
 }
@@ -136,6 +139,8 @@ impl Default for Stick {
             mode: StickMode::Pad,
             speed: 40.0,
             deadzone: 0.12,
+            flip_y: false,
+            flip_x: false,
             dirs: ["W", "S", "A", "D"].map(|k| Action::keys(&[k])),
         }
     }

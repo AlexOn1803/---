@@ -171,6 +171,8 @@ impl Engine {
         for (n, (stick, x, y)) in
             [(&p.left, input.lx, input.ly), (&p.right, input.rx, input.ry)].into_iter().enumerate()
         {
+            let x = if stick.flip_x { -x } else { x };
+            let y = if stick.flip_y { -y } else { y };
             let (sx, sy) = deadzone(x, y, stick.deadzone);
             let mut dirs = [false; 4];
             match stick.mode {
@@ -410,6 +412,23 @@ mod tests {
         assert!(v[0].dx == 0.0 && v[0].keys.is_empty());
         r.p.left.mode = StickMode::Scroll;
         assert!(r.run(Input { ly: -1.0, ..Default::default() }, 8)[0].wheel < 0.0);
+    }
+
+    #[test]
+    fn flipped_stick_reverses_every_mode() {
+        let mut r = Rig::new(&[], &[]);
+        let i = Input { rx: 1.0, ry: 1.0, ..Default::default() };
+        r.p.right.flip_y = true;
+        r.p.right.mode = StickMode::Mouse;
+        let v = r.run(i, 8);
+        assert!(v[0].dx > 0.0 && v[0].dy > 0.0);
+        r.p.right.flip_x = true;
+        assert!(r.run(i, 8)[0].dx < 0.0);
+        r.p.right.mode = StickMode::Scroll;
+        assert!(r.run(i, 8)[0].wheel < 0.0);
+        r.p.right.mode = StickMode::Pad;
+        let v = r.run(i, 8);
+        assert_eq!((v[0].pad.rx, v[0].pad.ry), (-1.0, -1.0));
     }
 
     #[test]

@@ -27,7 +27,7 @@ pub fn buttons(report: &[u8]) -> Option<u32> {
 /// Повний стан геймпада зі службового каналу. Він доступний і тоді, коли XInput нічого не бачить,
 /// бо справжній геймпад сховано. Байти 4–7 – стіки, 12–13 – курки (InputPlumber, hhd). Джерела
 /// розходяться в тому, де в стіків нуль і який курок перший, тож це визначаємо з самих даних.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct Decoder {
     /// Спокій стіка – 128, а не 0.
     centered: bool,
@@ -35,6 +35,13 @@ pub struct Decoder {
     swapped: bool,
     /// Вісь Y у звіті росте вгору, а не вниз.
     y_up: bool,
+    /// Скільки разів поспіль XInput показав протилежний напрямок.
+    doubt: u8,
+}
+
+impl Default for Decoder {
+    /// Напрямок Y перевірено на приставці: вгору – більше.
+    fn default() -> Self { Decoder { centered: false, swapped: false, y_up: true, doubt: 0 } }
 }
 
 impl Decoder {
@@ -65,7 +72,9 @@ impl Decoder {
     pub fn learn(&mut self, raw: &Input, x: &Input) {
         for (r, x) in [(raw.ly, x.ly), (raw.ry, x.ry)] {
             if r.abs() > 0.6 && x.abs() > 0.6 {
-                if r * x < 0.0 { self.y_up = !self.y_up; }
+                // Канали трохи відстають один від одного, тож швидкий ривок стіка ще нічого не доводить.
+                self.doubt = if r * x < 0.0 { self.doubt + 1 } else { 0 };
+                if self.doubt >= 40 { (self.y_up, self.doubt) = (!self.y_up, 0); }
                 return;
             }
         }
@@ -100,13 +109,13 @@ mod tests {
         let mut d = Decoder::default();
         let mut r = [0u8; 32];
         assert_eq!(d.read(&r), Some(Input::default()));
-        (r[4], r[5], r[7]) = (127, 0x81, 127); // лівий праворуч і вгору, правий униз
+        (r[4], r[5], r[7]) = (127, 127, 0x81); // лівий праворуч і вгору, правий униз
         let i = d.read(&r).unwrap();
         assert_eq!((i.lx, i.ly, i.rx, i.ry), (1.0, 1.0, 0.0, -1.0));
 
         r[4..8].copy_from_slice(&[128; 4]);
         assert_eq!(d.read(&r).unwrap().lx, 0.0);
-        (r[4], r[5]) = (255, 0);
+        (r[4], r[5]) = (255, 255);
         let i = d.read(&r).unwrap();
         assert_eq!((i.lx, i.ly, i.rx), (1.0, 1.0, 0.0));
 
@@ -125,11 +134,13 @@ mod tests {
         let mut r = [0u8; 32];
         r[5] = 127;
         let raw = d.read(&r).unwrap();
-        d.learn(&raw, &Input { ly: -1.0, ..Default::default() });
-        assert_eq!(d.read(&r).unwrap().ly, -1.0);
-        d.learn(&raw, &Input { ly: 1.0, ..Default::default() });
+        let down = Input { ly: -1.0, ..Default::default() };
+        assert_eq!(raw.ly, 1.0);
+        for _ in 0..39 { d.learn(&raw, &down); }
         assert_eq!(d.read(&r).unwrap().ly, 1.0);
-        let m = merge(Input { lx: -0.9, ..raw }, Input { lx: 0.1, lt: 0.5, buttons: 1, ..Default::default() });
+        d.learn(&raw, &down);
+        assert_eq!(d.read(&r).unwrap().ly, -1.0);
+        let m = merge(Input { lx: -0.9, ly: -1.0, ..raw }, Input { lx: 0.1, lt: 0.5, buttons: 1, ..Default::default() });
         assert_eq!((m.lx, m.ly, m.lt, m.buttons), (-0.9, -1.0, 0.5, 1));
     }
 

@@ -310,6 +310,13 @@ impl App {
                 slider(ui, "Мертва зона", &mut dz, 0.0..=50.0, 1.0, "%");
                 s.deadzone = dz / 100.0;
             }
+            if s.mode != StickMode::Off {
+                let w = (ui.available_width() - 6.0 - GAP) / 2.0;
+                ui.horizontal(|ui| {
+                    if toggle(ui, w, "Інверсія вгору / вниз", "", s.flip_y) { s.flip_y = !s.flip_y; }
+                    if toggle(ui, w, "Інверсія вліво / вправо", "", s.flip_x) { s.flip_x = !s.flip_x; }
+                });
+            }
             if s.mode == StickMode::Keys {
                 let mut open = None;
                 let w = (ui.available_width() - 6.0 - GAP) / 2.0;
