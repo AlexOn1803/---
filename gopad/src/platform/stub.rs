@@ -38,6 +38,7 @@ pub fn pick_file() -> Option<String> { None }
 pub fn already_running() -> bool { false }
 pub fn start_tray() {}
 pub fn show_window() {}
+pub fn toggle_window() {}
 pub fn hide_window() {}
 pub fn restore_pad() {}
 pub fn legion_space_running() -> bool { std::env::var_os("GOPAD_LEGION").is_some() }

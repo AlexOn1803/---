@@ -241,7 +241,7 @@ fn work(s: Arc<Shared>) {
 fn handle(s: &Shared, e: Event, error: &mut Option<String>) {
     match e {
         Event::Run { path, args } => *error = platform::run(&path, &args).err(),
-        Event::ShowApp => platform::show_window(),
+        Event::ShowApp => platform::toggle_window(),
         Event::Keyboard => platform::toggle_keyboard(),
         Event::NextPreset => {
             let mut c = s.config.lock().unwrap();

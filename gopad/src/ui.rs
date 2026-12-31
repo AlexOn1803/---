@@ -527,7 +527,7 @@ impl App {
             }
             Kind::Run => self.run_editor(ui, &mut action),
             Kind::App => ui.horizontal_wrapped(|ui| {
-                for (a, name) in [(Action::ShowApp, "Відкрити GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::NextPreset, "Наступний пресет".into())]
+                for (a, name) in [(Action::ShowApp, "Відкрити / сховати GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::NextPreset, "Наступний пресет".into())]
                     .into_iter().chain(names.iter().map(|n| (Action::Preset(n.clone()), format!("Пресет «{n}»"))))
                 {
                     if choice(ui, vec2(260.0, 54.0), &name, action == a).clicked() { action = a; }

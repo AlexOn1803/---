@@ -123,7 +123,7 @@ unsafe fn perform(h: HWND, all: Vec<Do>) {
         match d {
             Do::Lang => chord(osk::LANG),
             Do::Emoji => chord(osk::EMOJI),
-            Do::App => show_window(),
+            Do::App => toggle_window(),
             Do::Dock => { with(|b| b.top = !b.top); place(h); }
             Do::Close => hide(h),
             _ => {}

@@ -579,6 +579,18 @@ pub fn show_window() {
     }
 }
 
+/// Ховає вікно, якщо воно перед очима. Якщо закрите, згорнуте чи за іншим вікном – показує.
+pub fn toggle_window() {
+    unsafe {
+        let h = main_window();
+        if !h.is_null() && IsWindowVisible(h) != 0 && IsIconic(h) == 0 && GetForegroundWindow() == h {
+            PostMessageW(h, WM_CLOSE, 0, 0); // як хрестик: вікно ховається, програма працює далі
+        } else {
+            show_window();
+        }
+    }
+}
+
 pub fn hide_window() { unsafe { ShowWindow(main_window(), SW_HIDE) }; }
 
 fn tray_window() -> HWND { unsafe { FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null()) } }

@@ -75,6 +75,7 @@ pub enum Action {
     /// Пресет за назвою.
     Preset(String),
     NextPreset,
+    /// Показати або сховати GoPad.
     ShowApp,
     /// Показати або сховати екранну клавіатуру.
     Keyboard,
@@ -100,7 +101,7 @@ impl Action {
             }
             Action::Preset(p) => format!("Пресет «{p}»"),
             Action::NextPreset => "Наступний пресет".into(),
-            Action::ShowApp => "Відкрити GoPad".into(),
+            Action::ShowApp => "Відкрити / сховати GoPad".into(),
             Action::Keyboard => "Екранна клавіатура".into(),
         }
     }
