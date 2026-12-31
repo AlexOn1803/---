@@ -283,16 +283,18 @@ impl App {
         let own = c.presets[c.active].combos.len();
         let (mut remove, mut flip) = (None, None);
         let side = TOUCH * 2.0;
-        for i in 0..c.combo_count() {
-            if i == own { ui.add_space(6.0); heading(ui, "Спільні для всіх пресетів"); }
+        let all = c.combo_count();
+        for i in (own..all).chain(0..own) {
+            if i == own { heading(ui, "Спільні для всіх пресетів"); }
+            if i == 0 && all > own { ui.add_space(6.0); heading(ui, "Лише для цього пресета"); }
             let Some(combo) = c.combo(i) else { break };
-            ui.horizontal(|ui| {
+            let line = ui.horizontal(|ui| {
                 let r = row(ui, w - (side + GAP) * 2.0, 58.0, &combo.buttons_label(), &combo.action.label(), false);
                 if r { self.captured = 0; self.page = Page::Combo(i); }
                 if choice(ui, vec2(side, 58.0), "Для всіх", i >= own).clicked() { flip = Some(i); }
                 if big(ui, vec2(side, 58.0), "Видалити", CARD, BAD, 15.0).clicked() { remove = Some(i); }
             });
-            clash_note(ui, c, i);
+            if clash_note(ui, c, i) { outline(ui, line.response.rect); }
         }
         if let Some(i) = remove { c.remove_combo(i); } else if let Some(i) = flip { c.toggle_shared(i); }
         if big(ui, vec2(w, 54.0), "+ Додати комбінацію", ACCENT, ON_ACCENT, 17.0).clicked() {
@@ -486,7 +488,7 @@ impl App {
         }
         egui::ScrollArea::vertical().id_salt("combo").auto_shrink([false, false]).show(ui, |ui| {
             heading(ui, "1. Затисніть кнопки на приставці або виберіть тут");
-            ui.horizontal_wrapped(|ui| for b in Btn::PHYSICAL {
+            let chips = ui.horizontal_wrapped(|ui| for b in Btn::PHYSICAL {
                 let on = combo.buttons.contains(&b);
                 if chip(ui, b.label(), on).clicked() {
                     if on { combo.buttons.retain(|x| *x != b); } else { combo.buttons.push(b); }
@@ -494,7 +496,7 @@ impl App {
             });
             if combo.buttons.len() < 2 { ui.label(RichText::new("Потрібно щонайменше дві кнопки").color(ACCENT)); }
             snapshot.combo_mut(i).unwrap().clone_from(combo);
-            clash_note(ui, &snapshot, i);
+            if clash_note(ui, &snapshot, i) { outline(ui, chips.response.rect); }
             ui.add_space(8.0);
             heading(ui, "2. Що має статися");
             let w = ui.available_width() - 6.0;
@@ -657,9 +659,16 @@ fn keys_editor(ui: &mut Ui, action: &mut Action) {
     if chosen != before { *action = Action::Keys(chosen); }
 }
 
-/// Попередження, що ті самі кнопки роблять ще щось.
-fn clash_note(ui: &mut Ui, c: &Config, i: usize) {
-    for x in c.clashes(i) { ui.label(RichText::new(x.text()).size(14.0).color(BAD)); }
+/// Попередження, що ті самі кнопки роблять ще щось. Повертає, чи є збіг.
+fn clash_note(ui: &mut Ui, c: &Config, i: usize) -> bool {
+    let all = c.clashes(i);
+    for x in &all { ui.label(RichText::new(x.text()).size(14.0).color(BAD)); }
+    !all.is_empty()
+}
+
+/// Червона обводка навколо комбінації зі збігом.
+fn outline(ui: &Ui, rect: Rect) {
+    ui.painter().rect_stroke(rect.expand2(vec2(1.0, 4.0)), 11.0, Stroke::new(2.0, BAD), egui::StrokeKind::Inside);
 }
 
 /// Попередження, коли пресет без драйверів працює не повністю.

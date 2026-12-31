@@ -435,7 +435,7 @@ impl Config {
             let overlap = o.count_ones() >= 2 && (o & m == m || o & m == o);
             if std::ptr::eq(c, me) || !overlap || c.action == me.action { continue; }
             match out.iter_mut().find(|x| x.mask == o && x.action == c.action) {
-                Some(x) => x.presets.extend(place.cloned()),
+                Some(x) => x.presets.extend(place.filter(|n| !x.presets.contains(n)).cloned()),
                 None => out.push(Clash { mask: o, same: o == m, buttons: c.buttons_label(), action: c.action.clone(),
                     presets: place.cloned().into_iter().collect() }),
             }
@@ -524,6 +524,11 @@ mod tests {
         c.presets[0].combos.push(Combo { buttons: vec![Btn::LegionL, Btn::RB, Btn::A], action: Action::Keyboard });
         let v = c.clashes(2);
         assert_eq!((v.len(), v[0].same, v[0].action.clone()), (1, false, Action::Panel));
+
+        // Дві однакові комбінації в одному пресеті: його назва лише раз.
+        let twin = c.presets[0].combos[2].clone();
+        c.presets[0].combos.push(twin);
+        assert_eq!(c.clashes(c.combo_count() - 1)[0].presets.len(), 1);
 
         let i = c.toggle_shared(c.combo_count() - 1);
         assert!(!c.is_shared(i) && c.shared.is_empty());
