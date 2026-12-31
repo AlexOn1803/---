@@ -1,6 +1,6 @@
 //! Вікно правого меню.
 use super::draw::{self, Align, Canvas, Font, ACCENT, BACK, CARD, MUTED, ON_ACCENT, TEXT};
-use super::{hardware, keyboard, *};
+use super::{hardware, keyboard, monitor, *};
 use crate::panel::{self, Act, Body, Cmd, Hw, Item, Slide, Tab, Tile, View, FAN_FLOOR, HEAD, HEIGHT, RAIL, TABS, WIDTH};
 use std::cell::RefCell;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -77,7 +77,7 @@ unsafe fn place(h: HWND) {
 fn layout(p: &Panel) -> (Vec<Item>, f32) {
     let Some(s) = crate::runtime::shared() else { return (vec![], 0.0) };
     let mut hw = hardware::snapshot();
-    let legion_running = s.live.lock().unwrap().legion_space;
+    let (legion_running, virtual_on) = { let l = s.live.lock().unwrap(); (l.legion_space, l.virtual_on) };
     let c = s.config.lock().unwrap();
     let mut power = p.curve.clone().unwrap_or_else(|| c.power.clone());
     if let Some((Slide::Watts(i), v)) = p.slide {
@@ -86,6 +86,7 @@ fn layout(p: &Panel) -> (Vec<Item>, f32) {
         hw.watts = Some(power.watts);
     }
     let v = View { hw: &hw, power: &power, presets: c.presets.iter().map(|p| p.name.as_str()).collect(), active: c.active,
+        monitor: c.monitor, vibration: c.vibration, virtual_on, gyro: &c.presets[c.active].gyro,
         enabled: c.enabled, legion_space: legion_running && !c.block_legion_space };
     let (mut items, height) = panel::build(p.tab, &v);
     for i in &mut items {
@@ -132,6 +133,9 @@ unsafe fn act(h: HWND, a: Act) {
         Act::Mode(m) => edit_power(|p| p.mode = m),
         Act::Fan(f) => edit_power(|p| p.fan = f),
         Act::Preset(i) => { let mut c = s.config.lock().unwrap(); if i < c.presets.len() { c.active = i; } }
+        Act::Monitor(n) => { s.config.lock().unwrap().monitor = n; monitor::apply(); }
+        Act::Vibration(n) => s.config.lock().unwrap().vibration = n,
+        Act::Gyro(g) => { let mut c = s.config.lock().unwrap(); let i = c.active; c.presets[i].gyro = g; }
         Act::OpenApp => { hide(h); show_window(); }
         Act::Elevate => { hide(h); std::thread::spawn(restart_as_admin); }
         Act::BlockLegion => { hide(h); std::thread::spawn(|| if let Err(e) = crate::runtime::block_legion_space(true) { toast("Не вийшло", &e); }); }
@@ -176,6 +180,11 @@ fn slide(p: &mut Panel, id: Slide, v: u32, done: bool) {
         Slide::Brightness if changed || done => hardware::send(Cmd::Brightness(v as u8)),
         Slide::Volume if changed || done => hardware::send(Cmd::Volume(v as u8)),
         Slide::Sleep if done => hardware::send(Cmd::Sleep(v as u8)),
+        Slide::Gyro if done => if let Some(s) = crate::runtime::shared() {
+            let mut c = s.config.lock().unwrap();
+            let i = c.active;
+            c.presets[i].gyro.speed = v;
+        },
         Slide::Watts(i) if done => edit_power(|p| p.set_watts(i, v)),
         _ => {}
     }

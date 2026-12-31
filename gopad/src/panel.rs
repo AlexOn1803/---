@@ -2,6 +2,7 @@
 //! а залізом керує `platform/windows/hardware.rs`.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use crate::model::{Btn, Gyro, GyroMode};
 use serde::{Deserialize, Serialize};
 
 // ---------- живлення ----------
@@ -84,6 +85,9 @@ pub struct Hw {
     pub ac: bool, pub battery: Option<u8>,
     /// Режим і вати, що справді діють.
     pub mode: Option<u32>, pub watts: Option<[u32; 3]>,
+    pub temp: Option<u32>, pub fan_rpm: Option<u32>,
+    /// Radeon Super Resolution. None – драйвер її не має.
+    pub rsr: Option<bool>,
     pub brightness: Option<u8>, pub volume: Option<u8>, pub muted: bool,
     pub bluetooth: Option<bool>, pub wifi: Option<bool>,
     pub sizes: Vec<(u32, u32)>, pub size: (u32, u32),
@@ -104,7 +108,7 @@ pub enum Cmd {
     Brightness(u8), Volume(u8), Mute,
     Bluetooth(bool), Wifi(bool),
     Size(u32, u32), Rate(u32),
-    Light(u8), Touchpad(bool), TouchVibration(bool), Sleep(u8),
+    Light(u8), Touchpad(bool), TouchVibration(bool), Sleep(u8), Rsr(bool),
 }
 
 impl Hw {
@@ -122,6 +126,7 @@ impl Hw {
             Cmd::Light(n) => self.light = Some(*n),
             Cmd::Touchpad(on) => self.touchpad = Some(*on),
             Cmd::TouchVibration(on) => self.touch_vibration = Some(*on),
+            Cmd::Rsr(on) => self.rsr = Some(*on),
             Cmd::Sleep(m) => self.sleep = Some(*m),
         }
     }
@@ -148,11 +153,12 @@ pub const TILES: [(Tile, &str, &str); 15] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Slide { Watts(usize), Brightness, Volume, Sleep }
+pub enum Slide { Watts(usize), Brightness, Volume, Sleep, Gyro }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
     Do(Cmd), Mode(u32), Fan(Fan), Preset(usize), Tile(Tile),
+    Monitor(u8), Vibration(u8), Gyro(Gyro),
     OpenApp, Elevate, BlockLegion,
 }
 
@@ -192,6 +198,11 @@ pub struct View<'a> {
     pub active: usize,
     pub enabled: bool,
     pub legion_space: bool,
+    pub monitor: u8,
+    pub vibration: u8,
+    /// Увімкнено «Повну заміну»: гра бачить віртуальний геймпад.
+    pub virtual_on: bool,
+    pub gyro: &'a Gyro,
 }
 
 const READING: &str = "Читаю стан приставки…";
@@ -235,7 +246,7 @@ pub fn build(tab: Tab, v: &View) -> (Vec<Item>, f32) {
     if let Some(e) = &v.hw.error { c.note(e, true); }
     match tab {
         Tab::Power => power(&mut c, v),
-        Tab::General => general(&mut c, v.hw),
+        Tab::General => general(&mut c, v),
         Tab::Pad => pad(&mut c, v),
         Tab::Quick => for row in TILES.chunks(3) {
             c.row(112.0, row.iter().map(|(t, icon, text)| Body::Tile { icon, text, act: Act::Tile(*t), on: match t {
@@ -281,7 +292,8 @@ fn power(c: &mut Column, v: &View) {
     }
 }
 
-fn general(c: &mut Column, hw: &Hw) {
+fn general(c: &mut Column, v: &View) {
+    let hw = v.hw;
     if !hw.ready { return c.note(READING, false); }
     let mut slide = |name, id, value: Option<u8>| if let Some(v) = value {
         c.full(48.0, Body::Slider { name, id, min: 0, max: 100, value: v as u32, unit: "" });
@@ -298,6 +310,17 @@ fn general(c: &mut Column, hw: &Hw) {
         c.heading("Частота екрана");
         c.choice(hw.rates.iter().map(|r| (format!("{r} Гц"), *r == hw.rate, Act::Do(Cmd::Rate(*r)))).collect());
     }
+    c.heading("Монітор кадрів");
+    c.choice([(3, "Усе"), (2, "Звичайний"), (1, "Простий"), (0, "Вимк.")].map(|(n, t)| (t.into(), n == v.monitor, Act::Monitor(n))).to_vec());
+    if v.monitor > 0 && !hw.admin {
+        c.note("Рахувати кадри Windows дозволяє лише програмі з правами адміністратора.", false);
+        c.button("Перезапустити GoPad з правами", Act::Elevate);
+    }
+    if let Some(on) = hw.rsr {
+        c.heading("Графіка");
+        c.toggle("Radeon Super Resolution", on, Act::Do(Cmd::Rsr(!on)));
+        c.note("Виберіть у грі меншу роздільність на весь екран, а драйвер її збільшить.", false);
+    }
 }
 
 fn pad(c: &mut Column, v: &View) {
@@ -308,6 +331,13 @@ fn pad(c: &mut Column, v: &View) {
     c.button("Налаштувати кнопки", Act::OpenApp);
     let hw = v.hw;
     if !hw.ready { return c.note(READING, false); }
+    gyro(c, v);
+    c.heading("Вібрація в іграх");
+    if v.virtual_on {
+        c.choice([(3, "Сильна"), (2, "Середня"), (1, "Слабка"), (0, "Вимк.")].map(|(n, t)| (t.into(), n == v.vibration, Act::Vibration(n))).to_vec());
+    } else {
+        c.note("Силу можна змінити, коли в налаштуваннях GoPad увімкнено «Повну заміну».", false);
+    }
     if let Some(now) = hw.light {
         c.heading("Підсвітка стіків");
         c.choice([(1, "1"), (2, "2"), (3, "3"), (0, "Вимк.")].map(|(n, t)| (t.into(), n == now, Act::Do(Cmd::Light(n)))).to_vec());
@@ -325,6 +355,46 @@ fn pad(c: &mut Column, v: &View) {
         if min > 0 { c.full(48.0, Body::Slider { name: "Через", id: Slide::Sleep, min: 5, max: 60, value: (min as u32).clamp(5, 60), unit: " хв" }); }
     }
     if hw.light.is_none() && hw.touchpad.is_none() { c.note("Контролер Legion Go S не відповідає, тож його налаштувань тут немає.", false); }
+}
+
+/// Гіроскоп належить вибраному пресету.
+fn gyro(c: &mut Column, v: &View) {
+    let g = v.gyro;
+    let with = |f: &dyn Fn(&mut Gyro)| { let mut n = g.clone(); f(&mut n); Act::Gyro(n) };
+    c.heading("Гіроскоп");
+    c.choice([(GyroMode::Off, "Вимк."), (GyroMode::Mouse, "Миша"), (GyroMode::Stick, "Правий стік")]
+        .map(|(m, t)| (t.into(), m == g.mode, with(&|n| n.mode = m))).to_vec());
+    if g.mode == GyroMode::Off { return; }
+    if g.mode == GyroMode::Stick && !v.virtual_on { c.note("Для стіка потрібна «Повна заміна» в налаштуваннях GoPad.", true); }
+    c.full(48.0, Body::Slider { name: "Чутливість", id: Slide::Gyro, min: 1, max: 100, value: g.speed, unit: "" });
+    c.note("Коли працює", false);
+    c.choice([(None, "Завжди"), (Some(Btn::LT), "З LT"), (Some(Btn::LB), "З LB"), (Some(Btn::Y1), "З Y1")]
+        .map(|(b, t)| (t.into(), b == g.hold, with(&|n| n.hold = b))).to_vec());
+    c.toggle("Навпаки ліворуч і праворуч", g.flip_x, with(&|n| n.flip_x = !n.flip_x));
+    c.toggle("Навпаки вгору і вниз", g.flip_y, with(&|n| n.flip_y = !n.flip_y));
+}
+
+// ---------- монітор кадрів ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frames { pub fps: f32, pub ms: f32, /// Кадри на секунду для 1 % найповільніших.
+    pub low: Option<f32> }
+
+/// Рядки монітора згори вниз. Чого не знаємо, того не показуємо.
+pub fn monitor(level: u8, hw: &Hw, f: Option<Frames>) -> Vec<(&'static str, String)> {
+    let mut r = vec![("FPS", f.map_or("–".into(), |f| format!("{:.0}", f.fps)))];
+    let mut add = |min: u8, name, v: Option<String>| if level >= min { if let Some(v) = v { r.push((name, v)); } };
+    let part = |v: Option<f32>| v.map(|v| format!("{:.0}%", v * 100.0));
+    add(3, "Кадр", f.map(|f| format!("{:.1} мс", f.ms)));
+    add(3, "1% low", f.and_then(|f| f.low).map(|l| format!("{l:.0}")));
+    add(2, "GPU", part(hw.gpu));
+    add(2, "CPU", part(hw.cpu));
+    add(3, "VRAM", part(hw.vram));
+    add(3, "RAM", part(hw.ram));
+    add(3, "Темп.", hw.temp.map(|t| format!("{t}°")));
+    add(3, "Вент.", hw.fan_rpm.map(|v| v.to_string()));
+    add(2, "Батарея", hw.battery.map(|b| format!("{b}%")));
+    r
 }
 
 // ---------- повзунки ----------
@@ -354,7 +424,7 @@ pub fn curve_at(i: &Item, x: f32, y: f32) -> (usize, u8) {
 #[cfg(any(test, debug_assertions))]
 pub fn demo() -> Hw {
     Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80),
-        mode: Some(CUSTOM), watts: Some([15, 30, 40]), brightness: Some(80), volume: Some(60), muted: false,
+        mode: Some(CUSTOM), watts: Some([15, 30, 40]), temp: Some(67), fan_rpm: Some(3200), rsr: Some(false), brightness: Some(80), volume: Some(60), muted: false,
         bluetooth: Some(true), wifi: Some(true), sizes: vec![(1280, 800), (1600, 1000), (1920, 1200)], size: (1920, 1200),
         rates: vec![60, 120], rate: 120, light: Some(0), touchpad: Some(true), touch_vibration: Some(false), sleep: Some(5), error: None }
 }
@@ -363,8 +433,11 @@ pub fn demo() -> Hw {
 mod tests {
     use super::*;
 
+    static GYRO: Gyro = Gyro { mode: GyroMode::Mouse, speed: 50, hold: None, flip_x: false, flip_y: false };
+
     fn view<'a>(hw: &'a Hw, p: &'a Power) -> View<'a> {
-        View { hw, power: p, presets: vec!["Геймпад", "Стіл"], active: 0, enabled: true, legion_space: true }
+        View { hw, power: p, presets: vec!["Геймпад", "Стіл"], active: 0, enabled: true, legion_space: true,
+            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO }
     }
 
     #[test]
@@ -421,6 +494,14 @@ mod tests {
             let (items, _) = build(Tab::Power, &view(&hw, &p));
             assert!(!items.iter().any(|i| matches!(i.body, Body::Slider { .. } | Body::Button { act: Act::Mode(_) | Act::Fan(_), .. })));
         }
+    }
+
+    #[test]
+    fn monitor_shows_only_what_is_known() {
+        let f = Some(Frames { fps: 59.6, ms: 16.8, low: None });
+        assert_eq!(monitor(1, &demo(), f), [("FPS", "60".to_string())]);
+        assert_eq!(monitor(3, &demo(), f).len(), 9);
+        assert_eq!(monitor(3, &Hw::default(), None), [("FPS", "–".to_string())]);
     }
 
     #[test]

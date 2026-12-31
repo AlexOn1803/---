@@ -23,6 +23,15 @@ pub fn buttons(report: &[u8]) -> Option<u32> {
     Some(MAP.iter().filter(|(byte, bit, _)| report[*byte] & bit != 0).fold(0, |m, (.., b)| m | b.bit()))
 }
 
+/// Оберти в градусах за секунду: праворуч і вгору. Байти 20 і 24, напрямки однакові
+/// в Handheld Daemon і Handheld Companion. Масштаб у них різний (1000 і 2000 °/с на весь діапазон), беремо менший:
+/// решту людина підбирає чутливістю.
+pub fn gyro(report: &[u8]) -> Option<[f32; 2]> {
+    if report.len() < 32 { return None; }
+    let v = |i: usize| i16::from_le_bytes([report[i], report[i + 1]]) as f32 * 0.0305;
+    Some([v(24), -v(20)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,5 +44,7 @@ mod tests {
         assert_eq!(buttons(&r), Some(Btn::LegionL.bit() | Btn::A.bit() | Btn::Y2.bit() | Btn::Menu.bit()));
         assert_eq!(buttons(&r[..8]), None);
         assert_eq!(buttons(&[0xFF; 64]).unwrap().count_ones(), 20);
+        (r[20], r[21], r[24], r[25]) = (0x18, 0xFC, 0xE8, 0x03); // -1000 і 1000
+        assert_eq!(gyro(&r), Some([30.5, 30.5]));
     }
 }

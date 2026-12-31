@@ -158,6 +158,25 @@ impl Combo {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum GyroMode { #[default] Off, Mouse, Stick }
+
+/// Нахил приставки керує прицілом.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Gyro {
+    pub mode: GyroMode,
+    pub speed: u32,
+    /// Працює, лише поки натиснуто цю кнопку. None – завжди.
+    pub hold: Option<Btn>,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+impl Default for Gyro {
+    fn default() -> Self { Gyro { mode: GyroMode::Off, speed: 50, hold: None, flip_x: false, flip_y: false } }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preset {
@@ -168,6 +187,7 @@ pub struct Preset {
     pub combos: Vec<Combo>,
     pub left: Stick,
     pub right: Stick,
+    pub gyro: Gyro,
 }
 
 impl Preset {
@@ -180,6 +200,7 @@ impl Preset {
         let pad = |a: &Action| matches!(a, Action::Pad(_));
         self.map.iter().any(|(b, a)| pad(a) || (!b.is_extra() && *a != Action::Default))
             || self.combos.iter().any(|c| pad(&c.action))
+            || self.gyro.mode == GyroMode::Stick
             || [&self.left, &self.right].iter().any(|s| s.mode != StickMode::Pad)
     }
 }
@@ -199,6 +220,10 @@ pub struct Config {
     pub legion_service_start: Option<u32>,
     /// Режим, вати й вентилятор, вибрані в правому меню.
     pub power: crate::panel::Power,
+    /// Рядок із кадрами поверх гри: 0 – немає, 1 – лише кадри, 2 – основне, 3 – усе.
+    pub monitor: u8,
+    /// Сила вібрації з повною заміною: 0 – немає, 3 – повна.
+    pub vibration: u8,
     pub zoom: f32,
     /// Версія стандартних призначень; у файлах першого випуску поля немає.
     #[serde(default)]
@@ -217,7 +242,7 @@ impl Default for Config {
         Config {
             presets: default_presets(), active: 0, enabled: true, auto_switch: true,
             virtual_pad: false, block_legion_space: false, legion_service_start: None,
-            power: Default::default(), zoom: 1.0, version: VERSION,
+            power: Default::default(), monitor: 0, vibration: 3, zoom: 1.0, version: VERSION,
         }
     }
 }
@@ -257,6 +282,7 @@ impl Config {
     pub fn repair(&mut self) {
         if self.presets.is_empty() { self.presets = default_presets(); }
         self.active = self.active.min(self.presets.len() - 1);
+        for p in &mut self.presets { p.gyro.speed = p.gyro.speed.clamp(1, 100); }
         self.zoom = if self.zoom.is_finite() { self.zoom.clamp(0.7, 1.8) } else { 1.0 };
     }
 

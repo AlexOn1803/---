@@ -169,6 +169,7 @@ fn work(s: Arc<Shared>) {
     let mut legion_space = false;
     let mut virtual_wanted = false;
     let mut error = None;
+    let mut gyro_ready = false;
 
     while !s.stop.load(Ordering::SeqCst) {
         std::thread::sleep(TICK);
@@ -178,6 +179,7 @@ fn work(s: Arc<Shared>) {
 
         let (enabled, preset, want) = {
             let c = s.config.lock().unwrap();
+            backend.vibration(c.vibration);
             let name = &c.presets[c.active].name;
             if *name != active.1 {
                 // Та сама позиція, а старої назви вже немає – пресет просто перейменували.
@@ -200,6 +202,9 @@ fn work(s: Arc<Shared>) {
         }
 
         let (input, connected) = backend.poll();
+        let gyro = connected && enabled && preset.gyro.mode != crate::model::GyroMode::Off;
+        if gyro && !gyro_ready { platform::enable_gyro(); }
+        gyro_ready = gyro;
         let mut out = engine.step(start.elapsed().as_secs_f64() * 1000.0, dt, &input, &preset);
         if !enabled || (own_window && s.capture.load(Ordering::SeqCst)) {
             // Геймпад при цьому лишається звичайним геймпадом.

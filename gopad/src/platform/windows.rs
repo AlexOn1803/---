@@ -1,7 +1,10 @@
 mod draw;
+mod frames;
 mod hardware;
 mod keyboard;
+mod monitor;
 mod panel;
+mod radeon;
 
 use super::{Diag, Drivers, Foreground};
 use crate::engine::{Input, Output};
@@ -11,7 +14,7 @@ use crate::raw;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
@@ -50,6 +53,7 @@ struct XCapsEx { caps: [u8; 20], vid: u16, pid: u16, version: u16, unk1: u16, un
 
 struct XInput {
     get: unsafe extern "system" fn(u32, *mut XState) -> u32,
+    set: unsafe extern "system" fn(u32, *const [u16; 2]) -> u32,
     caps_ex: Option<unsafe extern "system" fn(u32, u32, u32, *mut XCapsEx) -> u32>,
 }
 
@@ -59,8 +63,9 @@ impl XInput {
             let lib = LoadLibraryExW(wide("xinput1_4.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             if lib.is_null() { return None; }
             let get = GetProcAddress(lib, c"XInputGetState".as_ptr() as _)?;
+            let set = GetProcAddress(lib, c"XInputSetState".as_ptr() as _)?;
             let caps = GetProcAddress(lib, 108 as *const u8);
-            Some(XInput { get: std::mem::transmute(get), caps_ex: caps.map(|f| std::mem::transmute(f)) })
+            Some(XInput { get: std::mem::transmute(get), set: std::mem::transmute(set), caps_ex: caps.map(|f| std::mem::transmute(f)) })
         }
     }
 
@@ -102,6 +107,7 @@ fn from_x(s: &XState) -> Input {
         buttons: XMAP.iter().filter(|(b, _)| s.buttons & b != 0).fold(0, |m, (_, b)| m | b.bit()),
         lx: axis(s.lx), ly: axis(s.ly), rx: axis(s.rx), ry: axis(s.ry),
         lt: s.lt as f32 / 255.0, rt: s.rt as f32 / 255.0,
+        gyro: [0.0; 2],
     }
 }
 
@@ -172,6 +178,21 @@ fn mouse_button(m: Mouse, down: bool) -> INPUT {
     mouse_input(0, 0, data, if down { on } else { off })
 }
 
+/// Вібрація: гра просить її у віртуального геймпада, а ми передаємо справжньому.
+struct Rumble { slot: AtomicU32, level: AtomicU32 }
+const NO_SLOT: u32 = u32::MAX;
+static RUMBLE: Rumble = Rumble { slot: AtomicU32::new(NO_SLOT), level: AtomicU32::new(3) };
+
+/// 3 – як просить гра, 2 і 1 – слабше, 0 – немає.
+fn soften(motor: u8, level: u32) -> u16 { (motor as u32 * 257 * [0, 35, 65, 100][level.min(3) as usize] / 100) as u16 }
+
+impl Rumble {
+    fn play(&self, set: unsafe extern "system" fn(u32, *const [u16; 2]) -> u32, large: u8, small: u8) {
+        let (slot, level) = (self.slot.load(Ordering::SeqCst), self.level.load(Ordering::SeqCst));
+        if slot != NO_SLOT { unsafe { set(slot, &[soften(large, level), soften(small, level)]) }; }
+    }
+}
+
 /// Ціла частина накопиченого значення; дробова лишається на наступний раз.
 fn take(acc: &mut f32) -> i32 { let v = acc.trunc(); *acc -= v; v as i32 }
 
@@ -200,7 +221,17 @@ impl Backend {
             acc: [0.0; 4], pad: None, pad_slot: None }
     }
 
+    pub fn vibration(&mut self, level: u8) { RUMBLE.level.store(level as u32, Ordering::SeqCst); }
+
     pub fn poll(&mut self) -> (Input, bool) {
+        let gyro = raw::gyro(&self.raw.lock().unwrap().report).unwrap_or_default();
+        let (mut i, on) = self.poll_buttons();
+        i.gyro = gyro;
+        RUMBLE.slot.store(self.slot.map_or(NO_SLOT, |s| s.0), Ordering::SeqCst);
+        (i, on)
+    }
+
+    fn poll_buttons(&mut self) -> (Input, bool) {
         let raw = raw::buttons(&self.raw.lock().unwrap().report);
         let Some(x) = &self.x else { return (raw_only(raw), raw.is_some()) };
         if self.pad.is_some() && self.pad_slot.is_none() {
@@ -257,6 +288,7 @@ impl Backend {
         if !on {
             restore_pad();
             self.pad = None; // від’єднується сам
+            if let Some(x) = &self.x { RUMBLE.play(x.set, 0, 0); }
             self.pad_slot = None;
             self.scanned = None;
             return Ok(());
@@ -271,6 +303,10 @@ impl Backend {
             return Err(format!("Не вдалося створити віртуальний геймпад: {e}"));
         }
         self.pad_slot = pad.get_user_index().ok();
+        if let (Some(x), Ok(wait)) = (&self.x, pad.request_notification()) {
+            let set = x.set;
+            wait.spawn_thread(move |_, n| RUMBLE.play(set, n.large_motor, n.small_motor));
+        }
         self.pad = Some(pad);
         self.slot = None;
         self.scanned = None;
@@ -435,7 +471,12 @@ pub fn pick_file() -> Option<String> {
 }
 
 pub fn toggle_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 0, 0) }; }
-pub use hardware::start as start_hardware;
+pub use hardware::enable_gyro;
+pub fn start_hardware(power: crate::panel::Power) {
+    hardware::start(power);
+    // Якщо вікна вже створено, вони ще не бачили налаштувань; якщо ні – прочитають самі.
+    unsafe { PostMessageW(tray_window(), WM_MONITOR, 0, 0) };
+}
 pub fn toggle_panel() { unsafe { PostMessageW(tray_window(), WM_PANEL, 0, 0) }; }
 pub fn show_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 1, 0) }; }
 
@@ -606,6 +647,7 @@ const WM_SHOW: u32 = WM_APP + 2;
 const WM_TOAST: u32 = WM_APP + 3;
 const WM_KEYBOARD: u32 = WM_APP + 4;
 const WM_PANEL: u32 = WM_APP + 5;
+const WM_MONITOR: u32 = WM_APP + 6;
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn main_window() -> HWND { unsafe { FindWindowW(std::ptr::null(), wide(crate::TITLE).as_ptr()) } }
@@ -667,6 +709,7 @@ pub fn already_running() -> bool {
 fn quit() {
     if QUITTING.swap(true, Ordering::SeqCst) { return; }
     crate::runtime::shutdown();
+    frames::stop();
     restore_pad();
     unsafe {
         let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
@@ -701,6 +744,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_TOAST => show_toast(),
         WM_KEYBOARD => keyboard::toggle(w == 1),
         WM_PANEL => panel::toggle(),
+        WM_MONITOR => monitor::apply(),
         // Після сну й зміни живлення прошивка скидає вибрані вати.
         WM_POWERBROADCAST if w as u32 == PBT_APMRESUMEAUTOMATIC || w as u32 == PBT_APMPOWERSTATUSCHANGE => {
             static LAST: Mutex<Option<bool>> = Mutex::new(None);
@@ -710,6 +754,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
                 std::thread::spawn(|| {
                     std::thread::sleep(Duration::from_secs(3));
                     if let Some(s) = crate::runtime::shared() { hardware::reapply(s.config.lock().unwrap().power.clone()); }
+                    if crate::runtime::shared().is_some_and(|s| { let c = s.config.lock().unwrap(); c.presets[c.active].gyro.mode != crate::model::GyroMode::Off }) { enable_gyro(); }
                 });
             }
             return 1;
@@ -845,6 +890,7 @@ pub fn start_tray() {
         draw::init();
         keyboard::create(inst);
         panel::create(inst);
+        monitor::create(inst);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);
@@ -865,6 +911,11 @@ mod tests {
             let x = to_x(&from_x(&XState { buttons: bits, lx: 32767, rt: 255, ..Default::default() }));
             assert_eq!((x.buttons.raw, x.thumb_lx, x.right_trigger), (bits, 32767, 255));
         }
+    }
+
+    #[test]
+    fn vibration_levels() {
+        assert_eq!([3, 2, 1, 0].map(|l| soften(255, l)), [65535, 42597, 22937, 0]);
     }
 
     #[test]

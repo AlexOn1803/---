@@ -17,6 +17,8 @@ pub struct Input {
     pub buttons: u32,
     pub lx: f32, pub ly: f32, pub rx: f32, pub ry: f32,
     pub lt: f32, pub rt: f32,
+    /// Оберти приставки, градусів за секунду: праворуч і вгору.
+    pub gyro: [f32; 2],
 }
 
 impl Input {
@@ -67,6 +69,29 @@ pub struct Engine {
     combos: Vec<bool>,
     was: Vec<bool>,
     wheel_at: Vec<f64>,
+    gyro: Level,
+}
+
+/// Датчик і в спокої показує невеликі оберти. Коли приставка лежить нерухомо, запамʼятовуємо їх і віднімаємо.
+#[derive(Default)]
+struct Level { mean: [f32; 2], zero: [f32; 2], still: f32 }
+
+impl Level {
+    const NOISE: f32 = 0.8;
+    const MAX_ZERO: f32 = 8.0;
+
+    fn turn(&mut self, raw: [f32; 2], dt: f32) -> [f32; 2] {
+        let calm = (0..2).all(|i| (raw[i] - self.mean[i]).abs() < Self::NOISE && self.mean[i].abs() < Self::MAX_ZERO);
+        self.still = if calm { self.still + dt } else { 0.0 };
+        for i in 0..2 {
+            self.mean[i] += (raw[i] - self.mean[i]) * (dt * 4.0).min(1.0);
+            if self.still > 1.0 { self.zero[i] += (self.mean[i] - self.zero[i]) * (dt * 4.0).min(1.0); }
+        }
+        let v = [raw[0] - self.zero[0], raw[1] - self.zero[1]];
+        // Тремтіння рук біля нуля пригашуємо, а не відрізаємо.
+        let k = v[0].hypot(v[1]).min(1.0);
+        [v[0] * k, v[1] * k]
+    }
 }
 
 impl Engine {
@@ -169,6 +194,27 @@ impl Engine {
             }
             for (d, on) in dirs.into_iter().enumerate() {
                 self.apply(Btn::COUNT + n * 4 + d, on, &stick.dirs[d], 1.0, now, &mut out);
+            }
+        }
+
+        let turn = self.gyro.turn(input.gyro, dt);
+        let g = &p.gyro;
+        if g.mode != GyroMode::Off && g.hold.is_none_or(|b| phys & b.bit() != 0) {
+            let x = if g.flip_x { -turn[0] } else { turn[0] };
+            let y = if g.flip_y { -turn[1] } else { turn[1] };
+            if g.mode == GyroMode::Mouse {
+                let k = g.speed as f32 * 0.4 * dt;
+                out.dx += x * k;
+                out.dy -= y * k;
+            } else {
+                // Ігри не помічають малих відхилень стіка, тож починаємо одразу за їхньою мертвою зоною.
+                let len = x.hypot(y);
+                let k = len * g.speed as f32 / 6000.0;
+                if len > 1.0 {
+                    let push = (0.15 + k).min(1.0) / len;
+                    out.pad.rx = (out.pad.rx + x * push).clamp(-1.0, 1.0);
+                    out.pad.ry = (out.pad.ry + y * push).clamp(-1.0, 1.0);
+                }
             }
         }
 
@@ -371,5 +417,29 @@ mod tests {
         let mut r = Rig::new(&[(Btn::Up, Action::Mouse(Mouse::WheelUp))], &[]);
         let n: f32 = r.hold(&[Btn::Up], 500).iter().map(|o| o.wheel).sum();
         assert!((4.0..=6.0).contains(&n), "{n}");
+    }
+
+    #[test]
+    fn gyro_moves_only_when_turning() {
+        let mut p = Preset { gyro: Gyro { mode: GyroMode::Mouse, ..Default::default() }, ..Default::default() };
+        let mut e = Engine::default();
+        let run = |e: &mut Engine, p: &Preset, gyro, buttons, n| {
+            let mut sum = (0.0, 0.0, 0.0);
+            for i in 0..n {
+                let o = e.step(i as f64 * 4.0, 0.004, &Input { gyro, buttons, ..Default::default() }, p);
+                sum = (sum.0 + o.dx, sum.1 + o.dy, o.pad.rx);
+            }
+            sum
+        };
+        run(&mut e, &p, [2.0, -1.0], 0, 1500); // зсув нуля в спокої
+        let rest = run(&mut e, &p, [2.0, -1.0], 0, 250);
+        assert!(rest.0.abs() < 0.5 && rest.1.abs() < 0.5, "{rest:?}");
+        let turn = run(&mut e, &p, [92.0, -1.0], 0, 250); // 90 градусів праворуч
+        assert!((turn.0 - 1800.0).abs() < 60.0 && turn.1.abs() < 20.0, "{turn:?}");
+        p.gyro.hold = Some(Btn::LB);
+        assert_eq!(run(&mut e, &p, [92.0, 40.0], 0, 10).0, 0.0);
+        assert!(run(&mut e, &p, [92.0, 40.0], Btn::LB.bit(), 10).1 < 0.0); // вгору
+        p.gyro = Gyro { mode: GyroMode::Stick, flip_x: true, ..Default::default() };
+        assert!(run(&mut e, &p, [92.0, 0.0], 0, 10).2 < -0.5);
     }
 }

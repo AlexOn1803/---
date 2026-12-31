@@ -4,7 +4,6 @@
 //! ядра Linux (lenovo-wmi-gamezone, lenovo-wmi-other). Контролер: команди драйвера hid-lenovo-go-s.
 use super::*;
 use crate::panel::{Cmd, Fan, Hw, Power, CUSTOM, PERFORMANCE, BALANCED};
-use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::OnceLock;
 use windows::core::{w, BSTR, PCWSTR};
@@ -19,7 +18,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
-enum Msg { Do(Cmd), Show, Hide, Reapply(Power) }
+enum Msg { Do(Cmd), Show, Hide, Watch(bool), Gyro, Reapply(Power) }
 
 static TX: OnceLock<Mutex<Sender<Msg>>> = OnceLock::new();
 static HW: Mutex<Option<Hw>> = Mutex::new(None);
@@ -30,6 +29,12 @@ fn post(m: Msg) { if let Some(t) = TX.get() { let _ = t.lock().unwrap().send(m);
 
 pub fn snapshot() -> Hw { HW.lock().unwrap().clone().unwrap_or_default() }
 pub fn show(on: bool) { post(if on { Msg::Show } else { Msg::Hide }) }
+
+/// Рядок поверх гри потребує навантаження й тоді, коли меню сховане.
+pub fn watch(on: bool) { post(Msg::Watch(on)); }
+
+/// Вмикає датчик обертів, якщо він вимкнений.
+pub fn enable_gyro() { post(Msg::Gyro); }
 
 pub fn send(c: Cmd) {
     PENDING.fetch_add(1, Ordering::SeqCst);
@@ -54,8 +59,9 @@ pub fn start(power: Power) {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut d = Device::default();
         let mut visible = false;
+        let mut watch = false;
         loop {
-            let wait = if visible { Duration::from_millis(1000) } else { Duration::from_secs(3600) };
+            let wait = if visible || watch { Duration::from_millis(1000) } else { Duration::from_secs(3600) };
             let mut queue = match rx.recv_timeout(wait) {
                 Ok(m) => vec![m],
                 Err(RecvTimeoutError::Timeout) => vec![],
@@ -65,7 +71,15 @@ pub fn start(power: Power) {
             for (i, m) in queue.iter().enumerate() {
                 match m {
                     Msg::Show => { visible = true; d = Device { vibration: d.vibration, ..Device::open(d.power.take()) }; }
-                    Msg::Hide => { visible = false; d = Device { power: d.power.take(), vibration: d.vibration, ..Default::default() }; }
+                    Msg::Hide => { visible = false; d = Device { power: d.power.take(), vibration: d.vibration, gpu: d.gpu.take(), wmi: d.wmi.take(), cpu: d.cpu, ..Default::default() }; if !watch { d.gpu = None; d.wmi = None; } }
+                    Msg::Watch(on) => { watch = *on; if watch && d.gpu.is_none() { d.gpu = Gpu::open(); d.cpu = cpu_times(); } }
+                    Msg::Gyro => {
+                        let own = d.pad.is_none();
+                        if own { d.pad = config_pad(); }
+                        // 7 – сам датчик, 5 – його дані для Windows.
+                        for what in [0x07, 0x05] { if d.pad_get(0x03, what) == Some(0) { let _ = d.pad_set(&[0x04, what, 1]); } }
+                        if own { d.pad = None; }
+                    }
                     Msg::Reapply(p) => { d.power = None; let r = d.set_power(p); d.note(r); d.power = Some(p.clone()); }
                     Msg::Do(c) => {
                         // Повзунок шле багато значень: важливе лише останнє.
@@ -78,6 +92,11 @@ pub fn start(power: Power) {
             }
             if visible {
                 let hw = d.read();
+                let mut now = HW.lock().unwrap();
+                if PENDING.load(Ordering::SeqCst) == 0 { *now = Some(hw); }
+            } else if watch {
+                let mut hw = snapshot();
+                d.load(&mut hw);
                 let mut now = HW.lock().unwrap();
                 if PENDING.load(Ordering::SeqCst) == 0 { *now = Some(hw); }
             }
@@ -106,6 +125,7 @@ struct Device {
     radios: Vec<Radio>,
     pad: Option<hidapi::HidDevice>,
     gpu: Option<Gpu>,
+    rsr: Option<radeon::Rsr>,
     cpu: Option<(u64, u64)>,
     /// Прочитані налаштування контролера: щосекунди його не питаємо.
     pad_state: Option<PadState>,
@@ -123,6 +143,7 @@ impl Device {
             radios: radios().unwrap_or_default(),
             pad: config_pad(),
             gpu: Gpu::open(),
+            rsr: radeon::Rsr::open(),
             cpu: cpu_times(),
             power,
             ..Default::default()
@@ -149,6 +170,7 @@ impl Device {
             Cmd::Light(n) => self.pad_set(&[0x04, 0x06, 1]).and_then(|_| self.pad_set(&[0x10, 0x02, *n])),
             Cmd::Touchpad(on) => self.pad_set(&[0x04, 0x08, *on as u8]),
             Cmd::TouchVibration(on) => { self.vibration = Some(*on); self.pad_set(&[0x08, 0x03, *on as u8]) }
+            Cmd::Rsr(on) => self.rsr.as_ref().ok_or("Super Resolution недоступна".into()).and_then(|r| r.set(*on)),
             Cmd::Sleep(min) => self.pad_set(&[0x04, 0x04, *min]),
         };
         if matches!(c, Cmd::Light(_) | Cmd::Touchpad(_) | Cmd::Sleep(_)) { self.pad_state = None; }
@@ -157,31 +179,8 @@ impl Device {
 
     fn read(&mut self) -> Hw {
         let mut h = Hw { ready: true, legion: is_legion_go_s(), admin: is_admin(), error: self.error.clone(), ..Default::default() };
-        let mut p: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
-        unsafe { GetSystemPowerStatus(&mut p) };
-        h.ac = p.ACLineStatus != 0;
-        h.battery = (p.BatteryLifePercent <= 100).then_some(p.BatteryLifePercent);
-
-        let now = cpu_times();
-        if let (Some(a), Some(b)) = (self.cpu, now) {
-            let total = b.1.saturating_sub(a.1);
-            if total > 0 { h.cpu = Some(1.0 - b.0.saturating_sub(a.0) as f32 / total as f32); }
-        }
-        self.cpu = now;
-        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
-        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
-        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { h.ram = Some(m.dwMemoryLoad as f32 / 100.0); }
-        if let Some((gpu, vram)) = self.gpu.as_ref().and_then(Gpu::read) { h.gpu = Some(gpu); h.vram = vram; }
-
-        if h.legion && h.admin {
-            if let Ok(w) = self.wmi() {
-                h.mode = w.call("LENOVO_GAMEZONE_DATA", "GetSmartFanMode", &[]).ok().flatten().filter(|m| *m != 0);
-                if h.mode == Some(CUSTOM) {
-                    let v: Vec<u32> = WATTS.iter().filter_map(|id| w.feature(*id).ok()).filter(|v| *v > 0).collect();
-                    h.watts = v.try_into().ok();
-                }
-            }
-        }
+        self.load(&mut h);
+        h.rsr = self.rsr.as_ref().and_then(|r| r.enabled());
         h.brightness = self.wmi().ok().and_then(|w| w.property("WmiMonitorBrightness", "CurrentBrightness")).map(|v| v.min(100) as u8);
         if let Some(a) = &self.volume {
             unsafe {
@@ -207,6 +206,37 @@ impl Device {
         h.touch_vibration = self.vibration;
         self.pad_state = Some(pad);
         h
+    }
+
+    /// Навантаження, живлення й температура: змінюються постійно.
+    fn load(&mut self, h: &mut Hw) {
+        let mut p: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        unsafe { GetSystemPowerStatus(&mut p) };
+        h.ac = p.ACLineStatus != 0;
+        h.battery = (p.BatteryLifePercent <= 100).then_some(p.BatteryLifePercent);
+
+        let now = cpu_times();
+        if let (Some(a), Some(b)) = (self.cpu, now) {
+            let total = b.1.saturating_sub(a.1);
+            if total > 0 { h.cpu = Some(1.0 - b.0.saturating_sub(a.0) as f32 / total as f32); }
+        }
+        self.cpu = now;
+        let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if unsafe { GlobalMemoryStatusEx(&mut m) } != 0 { h.ram = Some(m.dwMemoryLoad as f32 / 100.0); }
+        if let Some((gpu, vram)) = self.gpu.as_ref().and_then(Gpu::read) { h.gpu = Some(gpu); h.vram = vram; }
+
+        if h.legion && h.admin {
+            if let Ok(w) = self.wmi() {
+                h.temp = w.feature(CPU_TEMP).ok().filter(|t| (1..150).contains(t));
+                h.fan_rpm = w.feature(FAN_RPM).ok().filter(|r| *r < 20_000);
+                h.mode = w.call("LENOVO_GAMEZONE_DATA", "GetSmartFanMode", &[]).ok().flatten().filter(|m| *m != 0);
+                if h.mode == Some(CUSTOM) {
+                    let v: Vec<u32> = WATTS.iter().filter_map(|id| w.feature(*id).ok()).filter(|v| *v > 0).collect();
+                    h.watts = v.try_into().ok();
+                }
+            }
+        }
     }
 
     fn wmi(&mut self) -> Res<&Wmi> {
@@ -286,6 +316,8 @@ impl Device {
 }
 
 const FULL_FAN: u32 = 0x0402_0000;
+const FAN_RPM: u32 = 0x0403_0001;
+const CPU_TEMP: u32 = 0x0504_0000;
 /// SPL, SPPT, FPPT.
 const WATTS: [u32; 3] = [0x0102_FF00, 0x0101_FF00, 0x0103_FF00];
 

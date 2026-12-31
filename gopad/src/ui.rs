@@ -156,7 +156,7 @@ impl eframe::App for App {
             if c.active == before.active && s.active < c.presets.len() && c.presets.len() == before.presets.len() {
                 c.active = s.active;
             }
-            c.power = s.power.clone(); // його змінює лише праве меню
+            (c.power, c.monitor, c.vibration) = (s.power.clone(), s.monitor, s.vibration); // їх змінює лише праве меню
             *s = c;
         }
         ctx.request_repaint_after(Duration::from_millis(if ctx.input(|i| i.focused) { 40 } else { 500 }));

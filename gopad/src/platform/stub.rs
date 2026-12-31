@@ -6,6 +6,7 @@ pub struct Backend;
 
 impl Backend {
     pub fn new() -> Self { Backend }
+    pub fn vibration(&mut self, _: u8) {}
     /// GOPAD_DEMO="маска,lx,ly" імітує натиснуті кнопки.
     pub fn poll(&mut self) -> (Input, bool) {
         let Ok(s) = std::env::var("GOPAD_DEMO") else { return (Input::default(), false) };
@@ -34,6 +35,7 @@ pub fn is_admin() -> bool { false }
 pub fn restart_as_admin() {}
 pub fn toggle_keyboard() {}
 pub fn toggle_panel() {}
+pub fn enable_gyro() {}
 pub fn start_hardware(_: crate::panel::Power) {}
 pub fn show_keyboard() {}
 pub fn pick_file() -> Option<String> { None }
