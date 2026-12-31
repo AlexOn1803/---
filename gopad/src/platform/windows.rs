@@ -492,8 +492,8 @@ pub fn pick_file() -> Option<String> {
 
 pub fn toggle_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 0, 0) }; }
 pub use hardware::enable_gyro;
-pub fn start_hardware(power: crate::panel::Power) {
-    hardware::start(power);
+pub fn start_hardware(power: crate::panel::Power, charge_limit: Option<bool>) {
+    hardware::start(power, charge_limit);
     // Якщо вікна вже створено, вони ще не бачили налаштувань; якщо ні – прочитають самі.
     unsafe { PostMessageW(tray_window(), WM_MONITOR, 0, 0) };
 }

@@ -267,6 +267,8 @@ pub struct Config {
     pub monitor: u8,
     /// Сила вібрації з повною заміною: 0 – немає, 3 – повна.
     pub vibration: u8,
+    /// Ліміт заряду 80%, як його вибрала людина. Приставка не завжди правильно повідомляє свій.
+    pub charge_limit: Option<bool>,
     /// Кнопки швидкого доступу в Пульті.
     pub tiles: Vec<crate::panel::Quick>,
     pub zoom: f32,
@@ -287,7 +289,7 @@ impl Default for Config {
         Config {
             presets: default_presets(), active: 0, shared: vec![], enabled: true, auto_switch: true,
             virtual_pad: false, hide_pad: true, arrows_once: true, block_legion_space: false, legion_service_start: None,
-            power: Default::default(), monitor: 0, vibration: 3, tiles: crate::panel::Quick::standard(), zoom: 1.0, version: VERSION,
+            power: Default::default(), monitor: 0, vibration: 3, charge_limit: None, tiles: crate::panel::Quick::standard(), zoom: 1.0, version: VERSION,
         }
     }
 }

@@ -88,6 +88,10 @@ pub struct Hw {
     pub left: Option<u32>,
     /// Заряджати лише до 80 %.
     pub charge_limit: Option<bool>,
+    /// Батарея зараз заряджається.
+    pub charging: bool,
+    /// Що відповіла приставка на зміну ліміту: для пошуку несправності.
+    pub charge_info: String,
     /// Режим і вати, що справді діють.
     pub mode: Option<u32>, pub watts: Option<[u32; 3]>,
     pub temp: Option<u32>, pub fan_rpm: Option<u32>,
@@ -308,6 +312,8 @@ pub struct View<'a> {
     pub legion_space: bool,
     pub monitor: u8,
     pub vibration: u8,
+    /// Ліміт заряду, вибраний людиною.
+    pub charge_wanted: Option<bool>,
     /// Увімкнено «Повну заміну»: гра бачить віртуальний геймпад.
     pub virtual_on: bool,
     pub gyro: &'a Gyro,
@@ -509,9 +515,15 @@ fn end(c: &mut Column, v: &View) {
         Some(m) => format!("{b}%, вистачить приблизно на {} год {} хв", m / 60, m % 60),
         None => format!("{b}%"),
     }, false);
-    if let Some(on) = hw.charge_limit {
+    if let Some(real) = hw.charge_limit {
+        let on = v.charge_wanted.unwrap_or(real);
         c.toggle("Заряджати лише до 80%", on, Act::Do(Cmd::ChargeLimit(!on)));
         c.note("Батарея довше служитиме, якщо приставка часто стоїть на зарядці.", false);
+        if on && hw.charging && b >= 84 {
+            c.note(&format!("Ліміт не діє: батарея заряджається далі. Код: {}", hw.charge_info), true);
+        } else if on != real {
+            c.note(&format!("Команду надіслано, але приставка її не підтвердила. Чи діє ліміт, буде видно на зарядці. Код: {}", hw.charge_info), false);
+        }
     } else if hw.legion && !hw.admin {
         c.note("Обмежити заряд до 80% можна лише з правами адміністратора.", false);
         c.button("Перезапустити GoPad з правами", Act::Elevate);
@@ -821,7 +833,7 @@ pub fn curve_at(i: &Item, x: f32, y: f32) -> (usize, u8) {
 /// Приклад стану: для перевірки вигляду без приставки.
 #[cfg(any(test, debug_assertions))]
 pub fn demo() -> Hw {
-    Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80), left: Some(130), charge_limit: Some(true),
+    Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80), left: Some(130), charge_limit: Some(true), charging: false, charge_info: String::new(),
         mode: Some(CUSTOM), watts: Some([15, 30, 40]), temp: Some(67), fan_rpm: Some(3200), rsr: Some(false), brightness: Some(80), volume: Some(60), muted: false,
         bluetooth: Some(true), wifi: Some(true), sizes: vec![(1280, 800), (1600, 1000), (1920, 1200)], size: (1920, 1200),
         rates: vec![60, 120], rate: 120, light: Some(0), touchpad: Some(true), touch_vibration: Some(false), sleep: Some(5), error: None }
@@ -835,7 +847,7 @@ mod tests {
 
     fn view<'a>(hw: &'a Hw, p: &'a Power) -> View<'a> {
         View { hw, power: p, presets: vec!["Геймпад", "Стіл"], active: 0, enabled: true, legion_space: true,
-            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO, asked: None, page: None, links: LINKS.get_or_init(crate::links::demo), typed: "", reveal: false, tiles: STD.get_or_init(some_tiles) }
+            monitor: 3, vibration: 3, charge_wanted: None, virtual_on: true, gyro: &GYRO, asked: None, page: None, links: LINKS.get_or_init(crate::links::demo), typed: "", reveal: false, tiles: STD.get_or_init(some_tiles) }
     }
 
     static STD: std::sync::OnceLock<Vec<Quick>> = std::sync::OnceLock::new();
@@ -846,6 +858,24 @@ mod tests {
         t.push(Quick::own("", Action::keys(&["Ctrl", "C"])));
         t.push(Quick::own("Пошта", Action::Run { path: "https://mail.com".into(), args: String::new() }));
         t
+    }
+
+    #[test]
+    fn charge_limit_keeps_the_choice_and_admits_doubt() {
+        let p = Power::default();
+        let show = |hw: &Hw, wanted| {
+            let items = build(Tab::End, &View { charge_wanted: wanted, ..view(hw, &p) }).0;
+            let next = items.iter().find_map(|i| match i.body { Body::Toggle { act: Act::Do(Cmd::ChargeLimit(n)), .. } => Some(n), _ => None }).unwrap();
+            (!next, format!("{items:?}"))
+        };
+        let mut hw = Hw { charge_limit: Some(false), charge_info: "W0".into(), battery: Some(66), ..demo() };
+        assert!(!show(&hw, None).0);
+        let (on, text) = show(&hw, Some(true));
+        assert!(on && text.contains("не підтвердила") && text.contains("W0"));
+        (hw.charging, hw.battery) = (true, Some(90));
+        assert!(show(&hw, Some(true)).1.contains("Ліміт не діє"));
+        (hw.charging, hw.charge_limit) = (false, Some(true));
+        assert!(!show(&hw, Some(true)).1.contains("Код"));
     }
 
     #[test]

@@ -45,7 +45,7 @@ pub fn send(c: Cmd) {
 /// Повертає вибрані вати й вентилятор: прошивка скидає їх після сну та зміни живлення.
 pub fn reapply(p: Power) { if p.managed && is_admin() { post(Msg::Reapply(p)); } }
 
-pub fn start(power: Power) {
+pub fn start(power: Power, charge_limit: Option<bool>) {
     let (tx, rx) = channel();
     let _ = TX.set(Mutex::new(tx));
     let first = Hw { legion: is_legion_go_s(), admin: is_admin(), ..Default::default() };
@@ -55,6 +55,8 @@ pub fn start(power: Power) {
     #[cfg(debug_assertions)]
     if std::env::var_os("GOPAD_DEMO_HW").is_some() { return; }
     reapply(power);
+    // Прошивка могла забути ліміт після вимкнення.
+    if let Some(on) = charge_limit.filter(|_| is_legion_go_s() && is_admin()) { send(Cmd::ChargeLimit(on)); }
     std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let mut d = Device::default();
@@ -170,7 +172,7 @@ impl Device {
             Cmd::Light(n) => self.pad_set(&[0x04, 0x06, 1]).and_then(|_| self.pad_set(&[0x10, 0x02, *n])),
             Cmd::Touchpad(on) => self.pad_set(&[0x04, 0x08, *on as u8]),
             Cmd::TouchVibration(on) => { self.vibration = Some(*on); self.pad_set(&[0x08, 0x03, *on as u8]) }
-            Cmd::ChargeLimit(on) => self.wmi().and_then(|w| w.set_feature(CHARGE_LIMIT, *on as u32)),
+            Cmd::ChargeLimit(on) => self.wmi().and_then(|w| charge_limit(w, *on)),
             Cmd::Rsr(on) => self.rsr.as_ref().ok_or("Super Resolution недоступна".into()).and_then(|r| r.set(*on)),
             Cmd::Sleep(min) => self.pad_set(&[0x04, 0x04, *min]),
         };
@@ -181,7 +183,12 @@ impl Device {
     fn read(&mut self) -> Hw {
         let mut h = Hw { ready: true, legion: is_legion_go_s(), admin: is_admin(), error: self.error.clone(), ..Default::default() };
         self.load(&mut h);
-        if h.legion && h.admin { h.charge_limit = self.wmi().ok().and_then(|w| w.feature(CHARGE_LIMIT).ok()).map(|v| v == 1); }
+        if h.legion && h.admin { 
+            // Драйвер Lenovo знає точніше; WMI на Go S може повідомляти не те.
+            h.charge_limit = energy(0xFF).ok().map(|v| v & CONSERVATION != 0)
+                .or_else(|| self.wmi().ok().and_then(|w| w.feature(CHARGE_LIMIT).ok()).map(|v| v == 1));
+            h.charge_info.clone_from(&CHARGE_INFO.lock().unwrap());
+        }
         h.rsr = self.rsr.as_ref().and_then(|r| r.enabled());
         h.brightness = self.wmi().ok().and_then(|w| w.property("WmiMonitorBrightness", "CurrentBrightness")).map(|v| v.min(100) as u8);
         if let Some(a) = &self.volume {
@@ -215,6 +222,7 @@ impl Device {
         let mut p: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
         unsafe { GetSystemPowerStatus(&mut p) };
         h.ac = p.ACLineStatus != 0;
+        h.charging = p.BatteryFlag != 255 && p.BatteryFlag & 8 != 0;
         h.battery = (p.BatteryLifePercent <= 100).then_some(p.BatteryLifePercent);
         h.left = (!h.ac && p.BatteryLifeTime != u32::MAX).then_some(p.BatteryLifeTime / 60);
 
@@ -321,6 +329,44 @@ impl Device {
 const FULL_FAN: u32 = 0x0402_0000;
 /// 1 – беречи батарею й зупинятися на 80 %.
 const CHARGE_LIMIT: u32 = 0x0301_0001;
+/// Біти відповіді драйвера: ліміт заряду й швидка зарядка.
+const CONSERVATION: u32 = 1 << 5;
+const RAPID: u32 = 1 << 2;
+static CHARGE_INFO: Mutex<String> = Mutex::new(String::new());
+
+/// Запит до драйвера живлення Lenovo (ті самі коди, що в ideapad-laptop і Legion Toolkit):
+/// 0xFF – стан, 3 і 5 – увімкнути й вимкнути ліміт, 8 – вимкнути швидку зарядку.
+fn energy(code: u32) -> Result<u32, i32> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    let fail = |e: std::io::Error| e.raw_os_error().unwrap_or(-1);
+    let f = std::fs::OpenOptions::new().access_mode(3).open(r"\\.\EnergyDrv").map_err(fail)?;
+    let (mut out, mut n) = (0u32, 0);
+    let ok = unsafe {
+        windows_sys::Win32::System::IO::DeviceIoControl(f.as_raw_handle() as _, 0x8310_20F8, &code as *const u32 as _, 4,
+            &mut out as *mut u32 as _, 4, &mut n, std::ptr::null_mut())
+    };
+    if ok == 0 { Err(fail(std::io::Error::last_os_error())) } else { Ok(out) }
+}
+
+/// Вмикає ліміт обома шляхами й записує відповіді: на різних прошивках діє різний.
+fn charge_limit(w: &Wmi, on: bool) -> Res<()> {
+    let code = |r: &Result<u32, i32>| match r { Ok(v) => format!("{v:X}"), Err(e) => format!("помилка {e}") };
+    let old = energy(0xFF);
+    let mut driver = false;
+    if let Ok(v) = old {
+        if on && v & RAPID != 0 { let _ = energy(8); }
+        driver = energy(if on { 3 } else { 5 }).is_ok();
+    }
+    let before = w.feature(CHARGE_LIMIT);
+    let sent = w.call("LENOVO_OTHER_METHOD", "SetFeatureValue", &[("IDs", Arg::U32(CHARGE_LIMIT)), ("value", Arg::U32(on as u32))]);
+    std::thread::sleep(Duration::from_millis(300));
+    let n = |r: &Res<u32>| r.as_ref().map_or("–".into(), |v| format!("{v:X}"));
+    *CHARGE_INFO.lock().unwrap() = format!("W {}/{}/{}, D {}/{}", n(&before),
+        match &sent { Ok(Some(v)) => format!("{v:X}"), Ok(None) => "ок".into(), Err(_) => "помилка".into() },
+        n(&w.feature(CHARGE_LIMIT)), code(&old), code(&energy(0xFF)));
+    if driver { Ok(()) } else { sent.map(|_| ()) }
+}
+
 const FAN_RPM: u32 = 0x0403_0001;
 const CPU_TEMP: u32 = 0x0504_0000;
 /// SPL, SPPT, FPPT.

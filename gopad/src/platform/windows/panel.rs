@@ -274,7 +274,7 @@ fn layout(p: &Panel) -> (Vec<Item>, f32) {
         hw.watts = Some(power.watts);
     }
     let v = View { hw: &hw, power: &power, presets: c.presets.iter().map(|p| p.name.as_str()).collect(), active: c.active,
-        monitor: c.monitor, vibration: c.vibration, virtual_on, gyro: &c.presets[c.active].gyro, asked: p.asked(),
+        monitor: c.monitor, vibration: c.vibration, charge_wanted: c.charge_limit, virtual_on, gyro: &c.presets[c.active].gyro, asked: p.asked(),
         enabled: c.enabled, legion_space: legion_running && !c.block_legion_space,
         page: p.page.as_ref(), links: &links, typed: &p.typed, reveal: p.reveal, tiles: &c.tiles };
     let (mut items, height) = panel::build(p.tab, &v);
@@ -318,7 +318,7 @@ fn keys(names: &[impl AsRef<str>]) {
 unsafe fn act(h: HWND, a: Act) {
     let Some(s) = crate::runtime::shared() else { return };
     match a {
-        Act::Do(c) => { if matches!(c, Cmd::Wifi(true) | Cmd::Bluetooth(true)) && with(|p| p.page.is_some()) == Some(true) { links::search_soon(); } hardware::send(c) }
+        Act::Do(c) => { if let Cmd::ChargeLimit(on) = c { s.config.lock().unwrap().charge_limit = Some(on); } if matches!(c, Cmd::Wifi(true) | Cmd::Bluetooth(true)) && with(|p| p.page.is_some()) == Some(true) { links::search_soon(); } hardware::send(c) }
         Act::Mode(m) => edit_power(|p| p.mode = m),
         Act::Fan(f) => edit_power(|p| p.fan = f),
         Act::Preset(i) => { let mut c = s.config.lock().unwrap(); if i < c.presets.len() { c.active = i; } }
