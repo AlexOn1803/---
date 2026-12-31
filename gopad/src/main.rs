@@ -2,6 +2,7 @@
 
 mod engine;
 mod keys;
+mod links;
 mod model;
 mod osk;
 mod panel;

@@ -280,6 +280,13 @@ fn work(s: Arc<Shared>) {
     s.stopped.store(true, Ordering::SeqCst);
 }
 
+/// Виконує дію кнопки з Пульта так само, як кнопки геймпада.
+pub fn perform(e: Event) -> Option<String> {
+    let mut error = None;
+    handle(shared()?, e, &mut error);
+    error
+}
+
 fn handle(s: &Shared, e: Event, error: &mut Option<String>) {
     match e {
         Event::Run { path, args } => *error = platform::run(&path, &args).err(),

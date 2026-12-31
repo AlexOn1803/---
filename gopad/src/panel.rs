@@ -1,8 +1,9 @@
-//! Праве меню: що на ньому є й що робить дотик. Малює `platform/windows/panel.rs`,
+//! Пульт – панель праворуч: що на ньому є й що робить дотик. Малює `platform/windows/panel.rs`,
 //! а залізом керує `platform/windows/hardware.rs`.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use crate::model::{Btn, Gyro, GyroMode};
+use crate::links::{key_ok, Dev, LinkCmd, Links, Lock, Net, Prompt};
+use crate::model::{Action, Btn, Gyro, GyroMode};
 use serde::{Deserialize, Serialize};
 
 // ---------- живлення ----------
@@ -154,7 +155,7 @@ impl End {
     pub fn risky(self) -> bool { matches!(self, End::Restart | End::Off) }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Tile { Xbox, Remap, Minimize, Desktop, CloseApp, Tasks, Files, Keyboard, Shot, Mute, Wifi, Bluetooth, Esc, Switch, Full }
 
 /// Значок (шрифт Windows «Segoe Fluent Icons») і підпис.
@@ -166,14 +167,103 @@ pub const TILES: [(Tile, &str, &str); 15] = [
     (Tile::Esc, "", "Esc"), (Tile::Switch, "\u{E7C4}", "Alt+Tab"), (Tile::Full, "\u{E740}", "Alt+Enter"),
 ];
 
+/// Кнопка швидкого доступу: стандартна або власна.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Quick {
+    Std(Tile),
+    /// Порожня назва – показуємо саму дію.
+    Own { name: String, action: Action },
+}
+
+impl Quick {
+    pub fn standard() -> Vec<Quick> { TILES.iter().map(|t| Quick::Std(t.0)).collect() }
+
+    fn own(name: &str, action: Action) -> Quick { Quick::Own { name: name.into(), action } }
+
+    pub fn label(&self) -> String {
+        match self {
+            Quick::Std(t) => TILES.iter().find(|x| x.0 == *t).map_or("", |x| x.2).into(),
+            Quick::Own { name, .. } if !name.trim().is_empty() => name.trim().into(),
+            Quick::Own { action: Action::Preset(p), .. } => p.clone(),
+            Quick::Own { action, .. } => action.label(),
+        }
+    }
+
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Quick::Std(t) => TILES.iter().find(|x| x.0 == *t).map_or("", |x| x.1),
+            Quick::Own { action, .. } => match action {
+                Action::Keys(_) => "\u{EDA7}",
+                Action::Run { path, .. } if path.starts_with("http") => "\u{E774}",
+                Action::Run { .. } => "\u{E768}",
+                Action::Preset(_) | Action::NextPreset => "\u{E7FC}",
+                _ => "\u{E734}",
+            },
+        }
+    }
+
+    /// Дію ще не вибрано: така кнопка нічого не робила б.
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Quick::Own { action: Action::Keys(k), .. } => k.is_empty(),
+            Quick::Own { action: Action::Run { path, .. }, .. } => path.trim().is_empty(),
+            _ => false,
+        }
+    }
+}
+
+/// Набрана адреса сайту без «https://» теж має відкритися.
+pub fn target(typed: &str) -> String {
+    let t = typed.trim().trim_matches('"');
+    let host = t.split('/').next().unwrap_or("");
+    let file = ["exe", "bat", "cmd", "lnk", "msc", "url"].iter().any(|e| host.to_lowercase().ends_with(&format!(".{e}")));
+    let site = !t.contains([':', '\\', ' ']) && !file && host.contains('.') && !host.starts_with('.') && !host.ends_with('.');
+    if site { format!("https://{t}") } else { t.into() }
+}
+
+/// Сторінка всередині Пульта.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Page {
+    Nets,
+    Net(Vec<u8>),
+    /// Введення пароля.
+    Key(Vec<u8>),
+    Devs,
+    Dev(String),
+    /// Зміна кнопок швидкого доступу.
+    Tiles, Add, Tile(usize), Keys(usize), Run(usize), Name(usize),
+}
+
+impl Page {
+    /// Який пошук потрібен: true – Wi-Fi, false – Bluetooth.
+    pub fn radio(&self) -> Option<bool> {
+        match self {
+            Page::Nets | Page::Net(_) | Page::Key(_) => Some(true),
+            Page::Devs | Page::Dev(_) => Some(false),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Slide { Watts(usize), Brightness, Volume, Sleep, Gyro }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    Do(Cmd), Mode(u32), Fan(Fan), Preset(usize), Tile(Tile),
+    Do(Cmd), Mode(u32), Fan(Fan), Preset(usize), Tile(Tile), Own(Action),
     Monitor(u8), Vibration(u8), Gyro(Gyro),
     OpenApp, Elevate, BlockLegion, End(End),
+    /// Відкрити сторінку Wi-Fi чи Bluetooth; None – назад до плиток.
+    Page(Option<Page>),
+    Link(LinkCmd),
+    /// Почати вводити текст, показати або сховати його, підтвердити.
+    Type, Reveal, Submit,
+    /// Правка кнопок: пересунути на місце, прибрати, додати, повернути стандартні.
+    TileMove(usize, usize), TileDrop(usize), TileAdd(Quick), TileReset,
+    /// Додати або прибрати клавішу зі сполучення; вибрати програму на диску.
+    TileKey(usize, &'static str), TileFile(usize),
+    /// Сторінка параметрів Windows.
+    Settings(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,8 +276,12 @@ pub enum Body {
     Button { text: String, on: bool, act: Act },
     Toggle { text: String, on: bool, act: Act },
     Slider { name: &'static str, id: Slide, min: u32, max: u32, value: u32, unit: &'static str },
-    Tile { icon: &'static str, text: &'static str, on: bool, act: Act },
+    Tile { icon: &'static str, text: String, on: bool, act: Act },
     Curve([u8; 10]),
+    /// Рядок списку: значок, назва й пояснення під нею.
+    Link { icon: &'static str, text: String, sub: String, on: bool, act: Act },
+    /// Поле введення.
+    Field(String),
 }
 
 #[derive(Clone, Debug)]
@@ -219,6 +313,12 @@ pub struct View<'a> {
     pub gyro: &'a Gyro,
     /// Чекаємо на друге натискання.
     pub asked: Option<End>,
+    pub page: Option<&'a Page>,
+    pub links: &'a Links,
+    /// Набраний пароль або код і чи показувати його.
+    pub typed: &'a str,
+    pub reveal: bool,
+    pub tiles: &'a [Quick],
 }
 
 const READING: &str = "Читаю стан приставки…";
@@ -248,6 +348,15 @@ impl Column {
         }
         self.y += h + GAP;
     }
+    /// Однакові клітинки по `n` у ряд; останній ряд може бути неповним.
+    fn grid(&mut self, n: usize, h: f32, bodies: Vec<Body>) {
+        let w = (Self::W - GAP * (n as f32 - 1.0)) / n as f32;
+        let count = bodies.len();
+        for (i, body) in bodies.into_iter().enumerate() {
+            self.items.push(Item { x: Self::X + (i % n) as f32 * (w + GAP), y: self.y + (i / n) as f32 * (h + GAP), w, h, body });
+        }
+        self.y += count.div_ceil(n) as f32 * (h + GAP);
+    }
     fn choice(&mut self, all: Vec<(String, bool, Act)>) {
         self.row(48.0, all.into_iter().map(|(text, on, act)| Body::Button { text, on, act }).collect());
     }
@@ -256,6 +365,10 @@ impl Column {
 /// Вміст вкладки згори вниз і його повна висота.
 pub fn build(tab: Tab, v: &View) -> (Vec<Item>, f32) {
     let mut c = Column { items: vec![], y: HEAD + 8.0 };
+    if let Some(p) = v.page {
+        page(&mut c, v, p);
+        return (c.items, c.y + PAD);
+    }
     let title = match tab { Tab::Power => "Потужність", Tab::General => "Загальні", Tab::Pad => "Контролер", Tab::Quick => "Швидкі дії", Tab::End => "Живлення" };
     c.full(30.0, Body::Title(title.into()));
     if v.legion_space { c.button("Legion Space теж відкривається. Вимкнути його", Act::BlockLegion); }
@@ -265,17 +378,24 @@ pub fn build(tab: Tab, v: &View) -> (Vec<Item>, f32) {
         Tab::General => general(&mut c, v),
         Tab::Pad => pad(&mut c, v),
         Tab::End => end(&mut c, v),
-        Tab::Quick => for row in TILES.chunks(3) {
-            c.row(112.0, row.iter().map(|(t, icon, text)| Body::Tile { icon, text, act: Act::Tile(*t), on: match t {
-                Tile::Remap => v.enabled,
-                Tile::Mute => v.hw.muted,
-                Tile::Wifi => v.hw.wifi == Some(true),
-                Tile::Bluetooth => v.hw.bluetooth == Some(true),
-                _ => false,
-            } }).collect());
-        },
+        Tab::Quick => {
+            tiles(&mut c, v, |_, q| match q { Quick::Std(t) => Act::Tile(*t), Quick::Own { action, .. } => Act::Own(action.clone()) });
+            c.button("Змінити кнопки", Act::Page(Some(Page::Tiles)));
+        }
     }
     (c.items, c.y + PAD)
+}
+
+fn tiles(c: &mut Column, v: &View, act: impl Fn(usize, &Quick) -> Act) {
+    let all: Vec<_> = v.tiles.iter().enumerate().map(|(i, q)| Body::Tile { icon: q.icon(), text: q.label(), act: act(i, q), on: match q {
+        Quick::Std(Tile::Remap) => v.enabled,
+        Quick::Std(Tile::Mute) => v.hw.muted,
+        Quick::Std(Tile::Wifi) => v.hw.wifi == Some(true),
+        Quick::Std(Tile::Bluetooth) => v.hw.bluetooth == Some(true),
+        Quick::Own { action: Action::Preset(p), .. } => v.presets.get(v.active) == Some(&p.as_str()),
+        _ => false,
+    } }).collect();
+    c.grid(3, 112.0, all);
 }
 
 fn power(c: &mut Column, v: &View) {
@@ -398,6 +518,243 @@ fn end(c: &mut Column, v: &View) {
     }
 }
 
+// ---------- зміна кнопок ----------
+
+fn edit_tiles(c: &mut Column, v: &View, p: &Page) {
+    let button = |text: &str, act| Body::Button { text: text.into(), on: false, act };
+    let i = match p {
+        Page::Tiles => {
+            c.note("Торкніться кнопки, щоб пересунути, змінити або прибрати її.", false);
+            tiles(c, v, |i, _| Act::Page(Some(Page::Tile(i))));
+            c.full(46.0, Body::Button { text: "+  Додати кнопку".into(), on: true, act: Act::Page(Some(Page::Add)) });
+            if TILES.iter().any(|t| !v.tiles.contains(&Quick::Std(t.0))) { c.button("Повернути всі стандартні", Act::TileReset); }
+            return;
+        }
+        Page::Add => {
+            c.heading("Своя кнопка");
+            c.row(46.0, vec![button("Клавіші", Act::TileAdd(Quick::own("", Action::Keys(vec![])))),
+                button("Програма або сайт", Act::TileAdd(Quick::own("", Action::Run { path: String::new(), args: String::new() })))]);
+            // Те, що вже є на екрані, вдруге не пропонуємо.
+            let mut part = |title: &str, all: Vec<Quick>| {
+                let left: Vec<_> = all.into_iter().filter(|q| !v.tiles.contains(q)).map(|q| button(&q.label(), Act::TileAdd(q))).collect();
+                if !left.is_empty() { c.heading(title); c.grid(2, 46.0, left); }
+            };
+            part("Стандартні", Quick::standard());
+            part("Пресети", [Quick::own("", Action::NextPreset)].into_iter()
+                .chain(v.presets.iter().map(|p| Quick::own("", Action::Preset(p.to_string())))).collect());
+            part("Програми", crate::keys::READY.iter().filter(|r| !r.1.contains("shutdown"))
+                .map(|(n, path, args)| Quick::own(n, Action::Run { path: path.to_string(), args: args.to_string() })).collect());
+            part("Сполучення клавіш", crate::keys::SHORTCUTS.iter().map(|(n, k)| Quick::own(n, Action::keys(k))).collect());
+            return;
+        }
+        Page::Tile(i) | Page::Keys(i) | Page::Run(i) | Page::Name(i) => *i,
+        _ => return,
+    };
+    let Some(q) = v.tiles.get(i) else { return c.note("Цієї кнопки вже немає.", false) };
+    match (p, q) {
+        (Page::Keys(_), Quick::Own { action: Action::Keys(chosen), .. }) => {
+            c.note("Виберіть клавіші: вони натиснуться разом.", false);
+            let rows = [&["Ctrl", "Shift", "Alt", "Win"][..]];
+            let key = |k: &'static crate::keys::Key| Body::Button { text: k.name.into(), on: chosen.iter().any(|c| c == k.name), act: Act::TileKey(i, k.name) };
+            c.grid(4, 44.0, rows[0].iter().filter_map(|n| crate::keys::find(n)).map(key).collect());
+            c.y += 6.0;
+            let (long, short): (Vec<_>, Vec<_>) = crate::keys::all().filter(|k| !rows[0].contains(&k.name)).partition(|k| k.name.chars().count() > 5);
+            c.grid(6, 44.0, short.into_iter().map(key).collect());
+            c.y += 6.0;
+            c.grid(2, 44.0, long.into_iter().map(key).collect());
+        }
+        (Page::Run(_), _) => {
+            c.note("Адреса сайту або шлях до програми:", false);
+            field(c, v, false);
+            c.button("Готово", Act::Submit);
+            c.button("Вибрати програму на диску…", Act::TileFile(i));
+        }
+        (Page::Name(_), _) => {
+            field(c, v, false);
+            c.button("Готово", Act::Submit);
+        }
+        _ => {
+            if let Quick::Own { action, .. } = q {
+                c.note(&action.label(), false);
+                match action {
+                    Action::Keys(_) => c.button("Вибрати клавіші", Act::Page(Some(Page::Keys(i)))),
+                    Action::Run { .. } => c.button("Змінити програму або сайт", Act::Page(Some(Page::Run(i)))),
+                    _ => {}
+                }
+                c.button("Перейменувати", Act::Page(Some(Page::Name(i))));
+            }
+            c.heading("Місце");
+            let last = v.tiles.len() - 1;
+            c.row(46.0, vec![button("‹  Раніше", Act::TileMove(i, i.saturating_sub(1))), button("Далі  ›", Act::TileMove(i, (i + 1).min(last)))]);
+            c.row(46.0, vec![button("На початок", Act::TileMove(i, 0)), button("У кінець", Act::TileMove(i, last))]);
+            c.note(&format!("Зараз {} із {}", i + 1, last + 1), false);
+            c.button("Прибрати кнопку", Act::TileDrop(i));
+        }
+    }
+}
+
+// ---------- Wi-Fi і Bluetooth ----------
+
+fn page(c: &mut Column, v: &View, p: &Page) {
+    let l = v.links;
+    let (back, title) = match p {
+        Page::Nets => (None, "Wi-Fi".to_string()),
+        Page::Devs => (None, "Bluetooth".to_string()),
+        Page::Net(s) | Page::Key(s) => (Some(Page::Nets), String::from_utf8_lossy(s).into_owned()),
+        Page::Tiles => (None, "Зміна кнопок".to_string()),
+        Page::Add => (Some(Page::Tiles), "Нова кнопка".to_string()),
+        Page::Tile(i) => (Some(Page::Tiles), v.tiles.get(*i).map(Quick::label).unwrap_or_default()),
+        Page::Keys(i) => (Some(Page::Tile(*i)), v.tiles.get(*i).map(Quick::label).unwrap_or_default()),
+        Page::Run(i) => (Some(Page::Tile(*i)), "Програма або сайт".to_string()),
+        Page::Name(i) => (Some(Page::Tile(*i)), "Назва кнопки".to_string()),
+        Page::Dev(id) => (Some(Page::Devs), l.devs.iter().find(|d| d.id == *id).map_or("Пристрій".into(), |d| d.name.clone())),
+    };
+    c.button("‹  Назад", Act::Page(back));
+    c.full(30.0, Body::Title(title));
+    if p.radio().is_some() { if let Some(e) = &l.error { c.note(e, true); } }
+    match p {
+        Page::Nets => nets(c, v),
+        Page::Net(s) => match l.nets.iter().find(|n| n.ssid == *s) {
+            Some(n) => net(c, l, n),
+            None => c.note("Мережі вже не видно.", false),
+        },
+        Page::Key(s) => {
+            c.note("Пароль мережі:", false);
+            field(c, v, true);
+            if !key_ok(v.typed) { c.note("У паролі щонайменше 8 символів.", false); }
+            else { c.button("Підключитися", Act::Submit); }
+            if l.nets.iter().any(|n| n.ssid == *s && n.profile.is_some()) { c.button("Забути мережу", Act::Link(LinkCmd::Forget(s.clone()))); }
+        }
+        Page::Devs => devs(c, v),
+        Page::Dev(id) => match l.devs.iter().find(|d| d.id == *id) {
+            Some(d) => dev(c, l, d),
+            None => c.note("Пристрою вже не видно.", false),
+        },
+        _ => edit_tiles(c, v, p),
+    }
+}
+
+fn field(c: &mut Column, v: &View, secret: bool) {
+    let shown = if secret && !v.reveal { "•".repeat(v.typed.chars().count()) } else { v.typed.into() };
+    c.full(52.0, Body::Field(shown));
+    if secret { c.toggle("Показати пароль", v.reveal, Act::Reveal); }
+}
+
+/// Перемикач зверху сторінки. false – далі показувати нема чого.
+fn radio(c: &mut Column, v: &View, name: &str, state: Option<bool>, act: fn(bool) -> Cmd) -> bool {
+    match state {
+        Some(on) => c.toggle(name, on, Act::Do(act(!on))),
+        None if v.hw.ready => c.note("Windows не бачить цього пристрою.", true),
+        None => c.note(READING, false),
+    }
+    if let Some(e) = &v.hw.error { c.note(e, true); }
+    state == Some(true)
+}
+
+/// Рядок списку й кнопка «…» з подробицями, якщо вони є.
+fn line(c: &mut Column, body: Body, more: Option<Page>) {
+    const MORE: f32 = 48.0;
+    let w = if more.is_some() { Column::W - MORE - GAP } else { Column::W };
+    c.items.push(Item { x: Column::X, y: c.y, w, h: 56.0, body });
+    if let Some(p) = more {
+        c.items.push(Item { x: Column::X + w + GAP, y: c.y, w: MORE, h: 56.0, body: Body::Button { text: "…".into(), on: false, act: Act::Page(Some(p)) } });
+    }
+    c.y += 56.0 + GAP;
+}
+
+fn search(c: &mut Column, l: &Links, settings: &'static str) {
+    c.y += 4.0;
+    c.row(46.0, vec![
+        Body::Button { text: if l.searching { "Шукаю…" } else { "Шукати знову" }.into(), on: false, act: Act::Link(LinkCmd::Search) },
+        Body::Button { text: "Параметри Windows".into(), on: false, act: Act::Settings(settings) },
+    ]);
+}
+
+const WIFI_SETTINGS: &str = "ms-settings:network-wifi";
+
+fn nets(c: &mut Column, v: &View) {
+    let l = v.links;
+    if !radio(c, v, "Wi-Fi", v.hw.wifi, Cmd::Wifi) { return; }
+    if l.denied {
+        c.note("Windows показує мережі лише програмам, яким дозволено розташування. Увімкніть «Служби розташування» і доступ для класичних програм.", true);
+        return c.button("Відкрити цей дозвіл", Act::Settings("ms-settings:privacy-location"));
+    }
+    for n in &l.nets {
+        let name = n.name();
+        let busy = l.busy.as_ref() == Some(&name);
+        let sub = if busy { "Підключаюся…" } else if n.connected { "Підключено" } else if n.profile.is_some() { "Збережена" }
+            else { match n.lock { Lock::Open | Lock::Owe => "Без пароля", Lock::Other => "Через параметри Windows", _ => "Потрібен пароль" } };
+        let icon = ["\u{E872}", "\u{E873}", "\u{E874}", "\u{E701}"][(n.signal / 25).min(3) as usize];
+        let act = if n.connected { Act::Page(Some(Page::Net(n.ssid.clone()))) }
+            else if n.profile.is_some() || !n.lock.needs_key() && n.lock != Lock::Other { Act::Link(LinkCmd::Join(n.ssid.clone(), None)) }
+            else if n.lock == Lock::Other { Act::Settings(WIFI_SETTINGS) }
+            else { Act::Page(Some(Page::Key(n.ssid.clone()))) };
+        let more = (n.connected || n.profile.is_some()).then(|| Page::Net(n.ssid.clone()));
+        line(c, Body::Link { icon, text: name, sub: sub.into(), on: n.connected, act }, more);
+    }
+    if l.nets.is_empty() && !l.searching { c.note("Мереж поруч не знайдено.", false); }
+    search(c, l, WIFI_SETTINGS);
+}
+
+fn net(c: &mut Column, l: &Links, n: &Net) {
+    let s = || n.ssid.clone();
+    c.note(&format!("{}. Сигнал {}%", if l.busy.as_ref() == Some(&n.name()) { "Підключаюся…" } else if n.connected { "Підключено" } else { "Не підключено" }, n.signal), false);
+    if n.connected { c.button("Відʼєднатися", Act::Link(LinkCmd::Leave)); }
+    else { c.button("Підключитися", Act::Link(LinkCmd::Join(s(), None))); }
+    if n.lock.needs_key() { c.button("Ввести інший пароль", Act::Page(Some(Page::Key(s())))); }
+    if n.profile.is_some() { c.button("Забути мережу", Act::Link(LinkCmd::Forget(s()))); }
+}
+
+fn devs(c: &mut Column, v: &View) {
+    let l = v.links;
+    if !radio(c, v, "Bluetooth", v.hw.bluetooth, Cmd::Bluetooth) { return; }
+    let answer = |c: &mut Column, yes: &str, act: Act| c.row(46.0, vec![
+        Body::Button { text: yes.into(), on: true, act },
+        Body::Button { text: "Скасувати".into(), on: false, act: Act::Link(LinkCmd::Answer(false)) },
+    ]);
+    match &l.prompt {
+        Some(Prompt::Match(pin)) => {
+            c.note("На пристрої показано той самий код?", false);
+            c.full(34.0, Body::Title(pin.clone()));
+            answer(c, "Так", Act::Link(LinkCmd::Answer(true)));
+        }
+        Some(Prompt::Show(pin)) => {
+            c.note("Наберіть цей код на пристрої та натисніть на ньому Enter:", false);
+            c.full(34.0, Body::Title(pin.clone()));
+        }
+        Some(Prompt::Enter) => {
+            c.note("Введіть код пристрою. Часто це 0000 або 1234.", false);
+            field(c, v, false);
+            answer(c, "Готово", Act::Submit);
+        }
+        None => {}
+    }
+    for paired in [true, false] {
+        let some: Vec<&Dev> = l.devs.iter().filter(|d| d.paired == paired).collect();
+        if paired && some.is_empty() { continue; }
+        c.heading(if paired { "Ваші пристрої" } else { "Поруч" });
+        for d in some {
+            let icon = match d.class { 1 => "\u{E7F4}", 2 => "\u{E8EA}", 4 => "\u{E7F6}", 5 => "\u{E962}", _ => "\u{E702}" };
+            let sub = if l.busy.as_ref() == Some(&d.id) { "Підключаюся…" } else if d.connected { "Підключено" }
+                else if d.paired { "Не підключено" } else { "Натисніть, щоб підключити" };
+            let more = d.paired.then(|| Page::Dev(d.id.clone()));
+            let act = if !d.paired { Act::Link(LinkCmd::Pair(d.id.clone())) }
+                else if d.connected { Act::Page(more.clone()) } else { Act::Link(LinkCmd::Link(d.id.clone(), true)) };
+            line(c, Body::Link { icon, text: d.name.clone(), sub: sub.into(), on: d.connected, act }, more);
+        }
+    }
+    c.note("Нового пристрою немає? Увімкніть на ньому режим зʼєднання.", false);
+    search(c, l, "ms-settings:bluetooth");
+}
+
+fn dev(c: &mut Column, l: &Links, d: &Dev) {
+    c.note(if l.busy.as_ref() == Some(&d.id) { "Зачекайте…" } else if d.connected { "Підключено" } else { "Не підключено" }, false);
+    let link = |on| Act::Link(LinkCmd::Link(d.id.clone(), on));
+    if d.connected { c.button("Відʼєднати", link(false)); } else { c.button("Підключити", link(true)); }
+    c.button("Видалити пристрій", Act::Link(LinkCmd::Unpair(d.id.clone())));
+    c.note("Кнопки «Підключити» й «Відʼєднати» діють для звуку. Миша, клавіатура чи геймпад підключаються самі, коли їх увімкнути.", false);
+}
+
 /// Гіроскоп належить вибраному пресету.
 fn gyro(c: &mut Column, v: &View) {
     let g = v.gyro;
@@ -478,7 +835,74 @@ mod tests {
 
     fn view<'a>(hw: &'a Hw, p: &'a Power) -> View<'a> {
         View { hw, power: p, presets: vec!["Геймпад", "Стіл"], active: 0, enabled: true, legion_space: true,
-            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO, asked: None }
+            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO, asked: None, page: None, links: LINKS.get_or_init(crate::links::demo), typed: "", reveal: false, tiles: STD.get_or_init(some_tiles) }
+    }
+
+    static STD: std::sync::OnceLock<Vec<Quick>> = std::sync::OnceLock::new();
+
+    fn some_tiles() -> Vec<Quick> {
+        let mut t = Quick::standard();
+        t.remove(3);
+        t.push(Quick::own("", Action::keys(&["Ctrl", "C"])));
+        t.push(Quick::own("Пошта", Action::Run { path: "https://mail.com".into(), args: String::new() }));
+        t
+    }
+
+    #[test]
+    fn quick_buttons_can_be_edited() {
+        let (hw, p) = (demo(), Power::default());
+        let show = |page: &Page| build(Tab::Quick, &View { page: Some(page), ..view(&hw, &p) }).0;
+        let acts = |page: &Page| show(page).into_iter().filter_map(|i| match i.body { Body::Tile { act, .. } | Body::Button { act, .. } => Some(act), _ => None }).collect::<Vec<_>>();
+        assert!(acts(&Page::Tiles).contains(&Act::Page(Some(Page::Tile(15)))) && acts(&Page::Tiles).contains(&Act::TileReset));
+        let add = acts(&Page::Add);
+        assert!(add.contains(&Act::TileAdd(Quick::Std(Tile::Desktop))) && !add.contains(&Act::TileAdd(Quick::Std(Tile::Wifi))));
+        assert!(acts(&Page::Keys(14)).contains(&Act::TileKey(14, "Shift")));
+        assert!(acts(&Page::Tile(15)).contains(&Act::Page(Some(Page::Run(15)))));
+        assert!(acts(&Page::Tile(0)).contains(&Act::TileMove(0, 0)) && acts(&Page::Tile(99)).len() == 1);
+        let (items, _) = build(Tab::Quick, &view(&hw, &p));
+        assert!(items.iter().any(|i| matches!(&i.body, Body::Tile { text, act: Act::Own(_), .. } if text == "Пошта")));
+    }
+
+    #[test]
+    fn typed_address_opens_a_site_or_a_program() {
+        for (a, b) in [("youtube.com", "https://youtube.com"), (" a.ua/x?q=1 ", "https://a.ua/x?q=1"), ("http://a.b", "http://a.b"),
+            ("notepad.exe", "notepad.exe"), ("C:\\Games\\g.exe", "C:\\Games\\g.exe"), ("ms-settings:", "ms-settings:"), ("", ""), ("calc", "calc")] {
+            assert_eq!(target(a), b);
+        }
+    }
+
+    static LINKS: std::sync::OnceLock<Links> = std::sync::OnceLock::new();
+
+    fn act_of(items: &[Item], name: &str) -> Act {
+        items.iter().find_map(|i| match &i.body {
+            Body::Link { text, act, .. } | Body::Button { text, act, .. } if text == name => Some(act.clone()),
+            _ => None,
+        }).unwrap_or_else(|| panic!("немає «{name}»"))
+    }
+
+    #[test]
+    fn network_tap_does_the_obvious_thing() {
+        let (hw, p) = (demo(), Power::default());
+        let (items, _) = build(Tab::Quick, &View { page: Some(&Page::Nets), ..view(&hw, &p) });
+        assert_eq!(act_of(&items, "Дім 5G"), Act::Page(Some(Page::Net("Дім 5G".into()))));
+        assert_eq!(act_of(&items, "Телефон"), Act::Link(LinkCmd::Join("Телефон".into(), None)));
+        assert_eq!(act_of(&items, "TP-Link_4F2A"), Act::Page(Some(Page::Key("TP-Link_4F2A".into()))));
+        assert_eq!(act_of(&items, "Кавʼярня"), Act::Link(LinkCmd::Join("Кавʼярня".into(), None)));
+        assert_eq!(act_of(&items, "Офіс"), Act::Settings(WIFI_SETTINGS));
+        let off = Hw { wifi: Some(false), ..demo() };
+        let (items, _) = build(Tab::Quick, &View { page: Some(&Page::Nets), ..view(&off, &p) });
+        assert!(!items.iter().any(|i| matches!(i.body, Body::Link { .. })));
+    }
+
+    #[test]
+    fn password_stays_hidden_until_asked() {
+        let (hw, p) = (demo(), Power::default());
+        let key = Page::Key("Телефон".into());
+        let show = |reveal, typed| build(Tab::Quick, &View { page: Some(&key), typed, reveal, ..view(&hw, &p) }).0;
+        assert!(!format!("{:?}", show(false, "secret-1")).contains("secret-1"));
+        assert!(format!("{:?}", show(true, "secret-1")).contains("secret-1"));
+        assert!(!show(false, "short").iter().any(|i| matches!(i.body, Body::Button { act: Act::Submit, .. })));
+        assert_eq!(act_of(&show(false, "secret-1"), "Підключитися"), Act::Submit);
     }
 
     #[test]
@@ -516,8 +940,12 @@ mod tests {
     #[test]
     fn items_fit_and_do_not_overlap() {
         let (hw, p) = (demo(), Power { fan: Fan::Curve, ..Default::default() });
-        for (t, ..) in TABS {
-            let (items, h) = build(t, &view(&hw, &p));
+        let pages = [Page::Nets, Page::Net("Дім 5G".into()), Page::Key("Телефон".into()), Page::Devs, Page::Dev("Bluetooth#Bluetooth0-Миша".into()),
+            Page::Tiles, Page::Add, Page::Tile(15), Page::Keys(14), Page::Run(15), Page::Name(15)];
+        let prompt = Links { prompt: Some(Prompt::Enter), ..crate::links::demo() };
+        let views = TABS.iter().map(|t| (t.0, None)).chain(pages.iter().map(|p| (Tab::Quick, Some(p))));
+        for (t, page) in views {
+            let (items, h) = build(t, &View { page, links: &prompt, ..view(&hw, &p) });
             for (i, a) in items.iter().enumerate() {
                 assert!(a.x >= RAIL && a.x + a.w <= WIDTH && a.y + a.h <= h);
                 for b in &items[i + 1..] {

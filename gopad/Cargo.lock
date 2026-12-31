@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "gopad"
-version = "1.6.1"
+version = "1.7.0"
 dependencies = [
  "eframe",
  "hidapi",
@@ -789,6 +789,7 @@ dependencies = [
  "serde_json",
  "vigem-client",
  "windows",
+ "windows-collections",
  "windows-sys 0.59.0",
 ]
 

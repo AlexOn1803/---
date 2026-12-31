@@ -163,7 +163,8 @@ impl eframe::App for App {
             if c.active == before.active && s.active < c.presets.len() && c.presets.len() == before.presets.len() {
                 c.active = s.active;
             }
-            (c.power, c.monitor, c.vibration) = (s.power.clone(), s.monitor, s.vibration); // їх змінює лише праве меню
+            (c.power, c.monitor, c.vibration) = (s.power.clone(), s.monitor, s.vibration); // їх змінює лише Пульт
+            if c.tiles == before.tiles { c.tiles.clone_from(&s.tiles); }
             *s = c;
         }
         ctx.request_repaint_after(Duration::from_millis(if ctx.input(|i| i.focused) { 40 } else { 500 }));
@@ -209,7 +210,7 @@ impl App {
         let half = (w - GAP) / 2.0;
         ui.horizontal(|ui| {
             if big(ui, vec2(half, TOUCH), "Клавіатура", CARD, TEXT, 14.0).clicked() { platform::toggle_keyboard(); }
-            if big(ui, vec2(half, TOUCH), "Меню", CARD, TEXT, 14.0).clicked() { platform::toggle_panel(); }
+            if big(ui, vec2(half, TOUCH), "Пульт", CARD, TEXT, 14.0).clicked() { platform::toggle_panel(); }
         });
         ui.label(RichText::new(format!("Версія {}", crate::VERSION)).size(13.0).color(MUTED));
     }
@@ -568,7 +569,7 @@ impl App {
             }
             Kind::Run => self.run_editor(ui, &mut action),
             Kind::App => ui.horizontal_wrapped(|ui| {
-                for (a, name) in [(Action::ShowApp, "Відкрити / сховати GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::Panel, "Праве меню".into()), (Action::NextPreset, "Наступний пресет".into())]
+                for (a, name) in [(Action::ShowApp, "Відкрити / сховати GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::Panel, "Пульт".into()), (Action::NextPreset, "Наступний пресет".into())]
                     .into_iter().chain(names.iter().map(|n| (Action::Preset(n.clone()), format!("Пресет «{n}»"))))
                 {
                     if choice(ui, vec2(260.0, 54.0), &name, action == a).clicked() { action = a; }
@@ -589,18 +590,12 @@ impl App {
     }
 
     fn run_editor(&mut self, ui: &mut Ui, action: &mut Action) {
-        const READY: [(&str, &str, &str); 9] = [
-            ("Провідник", "explorer.exe", ""), ("Параметри", "ms-settings:", ""), ("Калькулятор", "calc.exe", ""),
-            ("Блокнот", "notepad.exe", ""), ("Steam", "steam://open/bigpicture", ""), ("Браузер", "https://www.google.com", ""),
-            ("Bluetooth", "ms-settings:bluetooth", ""), ("Гучність програм", "ms-settings:apps-volume", ""),
-            ("Вимкнути приставку", "shutdown.exe", "/s /t 0"),
-        ];
         let (mut path, mut args) = match action { Action::Run { path, args } => (path.clone(), args.clone()), _ => Default::default() };
         ui.horizontal_wrapped(|ui| {
             if chip(ui, "Вибрати програму…", false).clicked() {
                 if let Some(f) = platform::pick_file() { path = f; args.clear(); }
             }
-            for (name, p, a) in READY {
+            for (name, p, a) in keys::READY {
                 if chip(ui, name, path == p).clicked() { path = p.into(); args = a.into(); }
             }
         });

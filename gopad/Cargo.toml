@@ -1,6 +1,6 @@
 [package]
 name = "gopad"
-version = "1.6.1"
+version = "1.7.0"
 edition = "2021"
 publish = false
 
@@ -13,9 +13,10 @@ serde_json = "1"
 hidapi = { version = "2", default-features = false, features = ["windows-native"] }
 rfd = { version = "0.15", default-features = false }
 vigem-client = { version = "0.1.4", features = ["unstable_xtarget_notification"] }
+windows-collections = "0.3"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation", "Win32_Security", "Win32_Devices_DeviceAndDriverInstallation",
-    "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Media", "Win32_System_LibraryLoader", "Win32_System_Threading",
+    "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Media", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi", "Win32_System_LibraryLoader", "Win32_System_Threading",
     "Win32_System_Diagnostics_Etw", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Time", "Win32_System_Performance", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Shutdown",
     "Win32_System_SystemInformation", "Win32_System_Services", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
@@ -24,8 +25,8 @@ windows-sys = { version = "0.59", features = [
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
-    "Devices_Radios", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dxgi",
-    "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
+    "Devices_Enumeration", "Devices_Radios", "Foundation", "Foundation_Collections", "Win32_Foundation", "Win32_Graphics_Dxgi",
+    "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_Devices_FunctionDiscovery", "Win32_UI_Shell_PropertiesSystem", "Win32_Security", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole",
     "Win32_System_Rpc", "Win32_System_Variant", "Win32_System_Wmi",
 ]
 

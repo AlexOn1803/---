@@ -79,7 +79,7 @@ pub enum Action {
     ShowApp,
     /// Показати або сховати екранну клавіатуру.
     Keyboard,
-    /// Показати або сховати праве меню.
+    /// Показати або сховати Пульт (панель праворуч).
     Panel,
 }
 
@@ -105,7 +105,7 @@ impl Action {
             Action::NextPreset => "Наступний пресет".into(),
             Action::ShowApp => "Відкрити / сховати GoPad".into(),
             Action::Keyboard => "Екранна клавіатура".into(),
-            Action::Panel => "Праве меню".into(),
+            Action::Panel => "Пульт".into(),
         }
     }
 
@@ -261,12 +261,14 @@ pub struct Config {
     pub block_legion_space: bool,
     /// Тип запуску служби Lenovo до вимкнення, щоб повернути як було.
     pub legion_service_start: Option<u32>,
-    /// Режим, вати й вентилятор, вибрані в правому меню.
+    /// Режим, вати й вентилятор, вибрані в Пульті.
     pub power: crate::panel::Power,
     /// Рядок із кадрами поверх гри: 0 – немає, 1 – лише кадри, 2 – основне, 3 – усе.
     pub monitor: u8,
     /// Сила вібрації з повною заміною: 0 – немає, 3 – повна.
     pub vibration: u8,
+    /// Кнопки швидкого доступу в Пульті.
+    pub tiles: Vec<crate::panel::Quick>,
     pub zoom: f32,
     /// Версія стандартних призначень; у файлах першого випуску поля немає.
     #[serde(default)]
@@ -285,7 +287,7 @@ impl Default for Config {
         Config {
             presets: default_presets(), active: 0, shared: vec![], enabled: true, auto_switch: true,
             virtual_pad: false, hide_pad: true, arrows_once: true, block_legion_space: false, legion_service_start: None,
-            power: Default::default(), monitor: 0, vibration: 3, zoom: 1.0, version: VERSION,
+            power: Default::default(), monitor: 0, vibration: 3, tiles: crate::panel::Quick::standard(), zoom: 1.0, version: VERSION,
         }
     }
 }
@@ -330,7 +332,7 @@ impl Config {
     }
 
     /// Версія 1: GoPad відкриває View, а не Legion L. Версія 2: Legion R – клавіатура GoPad замість
-    /// клавіатури Windows. Версія 3: Legion R – праве меню, а клавіатура переїхала на вільну Legion L. Власні призначення людини не чіпаємо.
+    /// клавіатури Windows. Версія 3: Legion R – Пульт, а клавіатура переїхала на вільну Legion L. Власні призначення людини не чіпаємо.
     fn migrate(&mut self) -> bool {
         if self.version >= VERSION { return false; }
         for p in &mut self.presets {
@@ -373,8 +375,9 @@ impl Config {
                 if *a == Action::Preset(old.clone()) { *a = Action::Preset(name.into()); }
             }
         }
-        for c in &mut self.shared {
-            if c.action == Action::Preset(old.clone()) { c.action = Action::Preset(name.into()); }
+        let tiles = self.tiles.iter_mut().filter_map(|t| match t { crate::panel::Quick::Own { action, .. } => Some(action), _ => None });
+        for a in self.shared.iter_mut().map(|c| &mut c.action).chain(tiles) {
+            if *a == Action::Preset(old.clone()) { *a = Action::Preset(name.into()); }
         }
     }
 

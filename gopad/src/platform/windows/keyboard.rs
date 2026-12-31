@@ -2,6 +2,7 @@
 use super::draw::{self, Align, Canvas, Font, ACCENT as TOUCHED, BACK, MUTED, ON_ACCENT, TEXT};
 use super::*;
 use crate::osk::{self, Cell, Code, Do, Face, Icon, Latch, Mod, Osk, What};
+use super::panel::{self, Typed};
 use std::cell::RefCell;
 use windows_sys::Win32::Globalization::{GetLocaleInfoW, LOCALE_SABBREVLANGNAME};
 
@@ -76,6 +77,11 @@ unsafe fn place(h: HWND) {
 
 /// Мова вікна, у якому стоїть курсор.
 unsafe fn active_layout() -> HKL {
+    if let Some(l) = panel::typing_layout() { return l; }
+    user_layout()
+}
+
+pub unsafe fn user_layout() -> HKL {
     let front = GetForegroundWindow();
     let thread = GetWindowThreadProcessId(front, std::ptr::null_mut());
     let mut info: GUITHREADINFO = std::mem::zeroed();
@@ -92,7 +98,56 @@ unsafe fn send(keys: &[(Code, bool)]) {
 
 unsafe fn chord(keys: [Code; 2]) { send(&[(keys[0], true), (keys[1], true), (keys[1], false), (keys[0], false)]) }
 
+/// Пульт просить текст: клавіші йдуть йому, а не грі.
+unsafe fn feed(all: &[Do]) {
+    let (hkl, caps) = with(|b| (b.layout, b.caps)).unwrap_or((std::ptr::null_mut(), false));
+    let (mut shift, mut altgr, mut other) = (false, false, false);
+    for d in all {
+        let Do::Down(c) = d else { continue };
+        match (c.scan, c.ext) {
+            (0x2A | 0x36, false) => shift = true,
+            (0x38, true) => altgr = true,
+            (0x1D, _) | (0x38, false) | (0x5B, true) => other = true,
+            (0x0E, false) => panel::input(Typed::Back),
+            (0x1C, _) => panel::input(Typed::Enter),
+            (0x01, false) => panel::input(Typed::Cancel),
+            (0x39, false) => panel::input(Typed::Text(" ".into())),
+            _ if other && !altgr => {}
+            (scan, false) => panel::input(Typed::Text(symbol(scan, hkl, shift, caps, altgr))),
+            _ => {}
+        }
+    }
+}
+
+/// Відкриває клавіатуру внизу, щоб поле введення лишалося видно. Каже, чи її довелося відкрити.
+pub unsafe fn open_for_panel() -> bool {
+    let h = window();
+    let was = IsWindowVisible(h) != 0;
+    with(|b| b.top = false);
+    show(h);
+    !was
+}
+
+/// Введення закінчено: ховаємо клавіатуру або повертаємо їй мову вікна.
+pub unsafe fn close_for_panel(hide_it: bool) {
+    let h = window();
+    if IsWindowVisible(h) == 0 { return; }
+    if hide_it { hide(h) } else { show(h) }
+}
+
 unsafe fn perform(h: HWND, all: Vec<Do>) {
+    if panel::typing() {
+        feed(&all);
+        for d in all {
+            match d {
+                Do::Lang => { panel::next_layout(); let l = active_layout(); with(|b| b.layout = l); InvalidateRect(h, std::ptr::null(), 0); }
+                Do::Dock => { with(|b| b.top = !b.top); place(h); }
+                Do::Close => hide(h),
+                _ => {}
+            }
+        }
+        return;
+    }
     let keys: Vec<_> = all.iter().filter_map(|d| match d {
         Do::Down(c) => Some((*c, true)),
         Do::Up(c) => Some((*c, false)),

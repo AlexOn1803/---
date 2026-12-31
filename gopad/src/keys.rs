@@ -61,6 +61,14 @@ pub const SHORTCUTS: &[(&str, &[&str])] = &[
     ("Змінити мову", &["Win", "Space"]), ("Повний екран", &["Alt", "Enter"]),
 ];
 
+/// Готові команди: назва, що запустити, параметри.
+pub const READY: [(&str, &str, &str); 9] = [
+    ("Провідник", "explorer.exe", ""), ("Параметри", "ms-settings:", ""), ("Калькулятор", "calc.exe", ""),
+    ("Блокнот", "notepad.exe", ""), ("Steam", "steam://open/bigpicture", ""), ("Браузер", "https://www.google.com", ""),
+    ("Bluetooth", "ms-settings:bluetooth", ""), ("Гучність програм", "ms-settings:apps-volume", ""),
+    ("Вимкнути приставку", "shutdown.exe", "/s /t 0"),
+];
+
 pub fn all() -> impl Iterator<Item = &'static Key> {
     ROWS.iter().flat_map(|r| r.iter()).chain(EXTRA)
 }

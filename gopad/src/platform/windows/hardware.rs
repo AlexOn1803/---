@@ -1,4 +1,4 @@
-//! Керування приставкою для правого меню. Усе повільне – в окремому потоці.
+//! Керування приставкою для Пульта. Усе повільне – в окремому потоці.
 //!
 //! Живлення й вентилятор: WMI-класи Lenovo, звірено з Handheld Companion, Handheld Daemon і драйвером
 //! ядра Linux (lenovo-wmi-gamezone, lenovo-wmi-other). Контролер: команди драйвера hid-lenovo-go-s.
@@ -112,8 +112,8 @@ fn is_legion_go_s() -> bool {
     r == 0 && ["83L3", "83N6", "83Q2", "83Q3"].iter().any(|m| from_wide(&b).starts_with(m))
 }
 
-type Res<T> = Result<T, String>;
-fn text(e: windows::core::Error) -> String { format!("{} ({:08X})", e.message(), e.code().0) }
+pub type Res<T> = Result<T, String>;
+pub fn text(e: windows::core::Error) -> String { format!("{} ({:08X})", e.message(), e.code().0) }
 
 #[derive(Clone, Default)]
 struct PadState { light: Option<u8>, touchpad: Option<bool>, sleep: Option<u8> }
