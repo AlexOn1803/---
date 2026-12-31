@@ -186,14 +186,24 @@ pub struct Config {
     pub auto_switch: bool,
     /// Повна заміна геймпада через ViGEmBus і HidHide.
     pub virtual_pad: bool,
+    /// Не давати Legion Space відкриватися кнопками Legion.
+    pub block_legion_space: bool,
+    /// Тип запуску служби Lenovo до вимкнення, щоб повернути як було.
+    pub legion_service_start: Option<u32>,
     pub zoom: f32,
+    /// Версія стандартних призначень; у файлах першого випуску поля немає.
+    #[serde(default)]
+    pub version: u32,
 }
+
+const VERSION: u32 = 1;
 
 impl Default for Config {
     fn default() -> Self {
         Config {
             presets: default_presets(), active: 0, enabled: true, auto_switch: true,
-            virtual_pad: false, zoom: 1.0,
+            virtual_pad: false, block_legion_space: false, legion_service_start: None,
+            zoom: 1.0, version: VERSION,
         }
     }
 }
@@ -209,7 +219,11 @@ impl Config {
         let path = Self::path();
         let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
         match serde_json::from_str::<Config>(&text) {
-            Ok(mut c) => { c.repair(); c }
+            Ok(mut c) => {
+                c.repair();
+                if c.migrate() { let _ = c.save(); }
+                c
+            }
             Err(_) => {
                 // Не затираємо зіпсований файл: у ньому можуть бути пресети користувача.
                 let _ = std::fs::rename(&path, path.with_extension("broken.json"));
@@ -222,6 +236,18 @@ impl Config {
         if self.presets.is_empty() { self.presets = default_presets(); }
         self.active = self.active.min(self.presets.len() - 1);
         self.zoom = if self.zoom.is_finite() { self.zoom.clamp(0.7, 1.8) } else { 1.0 };
+    }
+
+    /// Версія 1: GoPad відкриває View, а не Legion L. Власні призначення людини не чіпаємо.
+    fn migrate(&mut self) -> bool {
+        if self.version >= VERSION { return false; }
+        for p in &mut self.presets {
+            if *p.action(Btn::LegionL) == Action::ShowApp { p.map.insert(Btn::LegionL, Action::Off); }
+            let old = [Action::Default, Action::keys(&["Alt", "Tab"]), Action::keys(&["Tab"])];
+            if old.contains(p.action(Btn::View)) { p.map.insert(Btn::View, Action::ShowApp); }
+        }
+        self.version = VERSION;
+        true
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -252,9 +278,11 @@ impl Config {
     }
 }
 
-fn common(name: &str) -> Preset {
+/// Основа кожного нового пресета.
+pub fn common(name: &str) -> Preset {
     let mut p = Preset { name: name.into(), ..Default::default() };
-    p.map.insert(Btn::LegionL, Action::ShowApp);
+    p.map.insert(Btn::View, Action::ShowApp);
+    p.map.insert(Btn::LegionL, Action::Off);
     p.map.insert(Btn::LegionR, Action::keys(&["Win", "Ctrl", "O"])); // екранна клавіатура Windows
     p.combos = vec![
         Combo { buttons: vec![Btn::LegionL, Btn::X], action: Action::keys(&["Win", "PrtSc"]) },
@@ -279,7 +307,7 @@ pub fn default_presets() -> Vec<Preset> {
         (LB, Action::Mouse(Mouse::Back)), (RB, Action::Mouse(Mouse::Forward)),
         (Up, Action::keys(&["Вгору"])), (Down, Action::keys(&["Вниз"])),
         (Left, Action::keys(&["Вліво"])), (Right, Action::keys(&["Вправо"])),
-        (View, Action::keys(&["Alt", "Tab"])), (Menu, Action::keys(&["Win"])),
+        (Menu, Action::keys(&["Win"])),
         (Y1, Action::keys(&["Ctrl", "C"])), (Y2, Action::keys(&["Ctrl", "V"])),
     ] { desk.map.insert(b, a); }
 
@@ -288,7 +316,7 @@ pub fn default_presets() -> Vec<Preset> {
     kbm.right.mode = StickMode::Mouse;
     for (b, k) in [
         (A, "Space"), (B, "Ctrl"), (X, "R"), (Y, "E"), (LB, "Q"), (RB, "F"), (L3, "Shift"),
-        (R3, "V"), (Up, "1"), (Right, "2"), (Down, "3"), (Left, "4"), (View, "Tab"),
+        (R3, "V"), (Up, "1"), (Right, "2"), (Down, "3"), (Left, "4"),
         (Menu, "Esc"), (Y1, "C"), (Y2, "G"),
     ] { kbm.map.insert(b, Action::keys(&[k])); }
     kbm.map.insert(RT, Action::Mouse(Mouse::Left));
@@ -322,6 +350,22 @@ mod tests {
         c.repair();
         assert_eq!((c.presets.len(), c.active), (3, 2));
         assert_eq!(c.zoom, 1.8);
+    }
+
+    #[test]
+    fn old_file_gets_new_view_button_but_keeps_own_choices() {
+        let mut c: Config = serde_json::from_str(r#"{"presets":[
+            {"name":"a","map":{"LegionL":"ShowApp","View":{"Keys":["Tab"]}}},
+            {"name":"b","map":{"LegionL":{"Keys":["Q"]},"View":{"Keys":["M"]}}},
+            {"name":"c"}]}"#).unwrap();
+        assert!(c.migrate() && !c.migrate());
+        let get = |i: usize, b| c.presets[i].action(b).clone();
+        assert_eq!((get(0, Btn::LegionL), get(0, Btn::View)), (Action::Off, Action::ShowApp));
+        assert_eq!((get(1, Btn::LegionL), get(1, Btn::View)), (Action::keys(&["Q"]), Action::keys(&["M"])));
+        assert_eq!(get(2, Btn::View), Action::ShowApp);
+        for p in default_presets() {
+            assert_eq!((p.action(Btn::View), p.action(Btn::LegionL)), (&Action::ShowApp, &Action::Off));
+        }
     }
 
     #[test]

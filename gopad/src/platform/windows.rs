@@ -1,4 +1,4 @@
-use super::{Diag, Drivers};
+use super::{Diag, Drivers, Foreground};
 use crate::engine::{Input, Output};
 use crate::keys::Key;
 use crate::model::{Btn, Config, Mouse};
@@ -12,9 +12,13 @@ use std::time::{Duration, Instant};
 use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation as cm;
 use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::Media::timeBeginPeriod;
+use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_sys::Win32::UI::Shell::*;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -372,9 +376,27 @@ fn exe_of(hwnd: HWND) -> Option<String> {
     }
 }
 
-pub fn foreground_exe() -> Option<String> {
+pub fn foreground_exe() -> Foreground {
     let h = unsafe { GetForegroundWindow() };
-    if h.is_null() { None } else { exe_of(h) }
+    if h.is_null() { return Foreground::Unknown; }
+    // Себе впізнаємо за процесом, а не за назвою: файл могли зберегти як «GoPad (1).exe».
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, &mut pid) };
+    if pid == std::process::id() { return Foreground::Own; }
+    exe_of(h).map_or(Foreground::Unknown, Foreground::Other)
+}
+
+/// Windows 11 сповільнює програми без видимого вікна; для геймпада це був би ривок.
+pub fn stay_fast() {
+    unsafe {
+        let s = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask: 0,
+        };
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &s as *const _ as _, size_of_val(&s) as u32);
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
 }
 
 pub fn running_apps() -> Vec<String> {
@@ -438,11 +460,106 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
     if ok { Ok(()) } else { Err("Не вдалося змінити автозапуск".into()) }
 }
 
+// ---------- Legion Space ----------
+
+/// Програми Lenovo, що реагують на кнопки Legion (за даними Handheld Companion).
+const LEGION_APPS: [&str; 3] = ["legionspace.exe", "lsdaemon.exe", "legiongoquicksettings.exe"];
+const LEGION_SERVICE: &str = "DAService";
+
+fn processes(wanted: &[&str]) -> Vec<u32> {
+    let mut out = vec![];
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE { return out; }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snap, &mut e);
+        while more != 0 {
+            if wanted.contains(&from_wide(&e.szExeFile).to_lowercase().as_str()) { out.push(e.th32ProcessID); }
+            more = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    out
+}
+
+pub fn is_running(exe: &str) -> bool { !processes(&[exe]).is_empty() }
+
+pub fn legion_space_running() -> bool { !processes(&LEGION_APPS).is_empty() }
+
+pub fn close_legion_space() {
+    for pid in processes(&LEGION_APPS) {
+        unsafe {
+            let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if h.is_null() { continue; }
+            TerminateProcess(h, 0);
+            CloseHandle(h);
+        }
+    }
+}
+
+/// Тип запуску служби Lenovo: 2 – автоматично, 3 – вручну, 4 – вимкнено.
+pub fn legion_service_start() -> Option<u32> {
+    let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{LEGION_SERVICE}");
+    let out = Command::new("reg.exe").args(["query", &key, "/v", "Start"]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    u32::from_str_radix(text.split("0x").nth(1)?.split_whitespace().next()?, 16).ok()
+}
+
+/// Вмикає або вимикає Legion Space. Службу змінює окремий процес із правами адміністратора.
+pub fn set_legion_space(on: bool, start: Option<u32>) -> Result<(), String> {
+    let mode = if !on { 4 } else if start == Some(3) { 3 } else { 2 };
+    if is_admin() {
+        std::thread::spawn(move || change_legion(mode));
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    shell("runas", &exe.to_string_lossy(), &format!("{LEGION_ARG} {mode}"))
+        .map_err(|_| "Без дозволу адміністратора Legion Space не змінити".into())
+}
+
+const LEGION_ARG: &str = "--legion-service";
+
+/// true, якщо процес запущено лише для зміни служби й він уже все зробив.
+pub fn elevated_task() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) != Some(LEGION_ARG) { return false; }
+    if let Some(mode @ 2..=4) = args.get(2).and_then(|m| m.parse().ok()) { change_legion(mode); }
+    true
+}
+
+fn change_legion(mode: u32) {
+    unsafe {
+        let m = OpenSCManagerW(std::ptr::null(), std::ptr::null(), SC_MANAGER_CONNECT);
+        let svc = OpenServiceW(m, wide(LEGION_SERVICE).as_ptr(), SERVICE_CHANGE_CONFIG | SERVICE_START | SERVICE_STOP);
+        if !svc.is_null() {
+            let null = std::ptr::null();
+            ChangeServiceConfigW(svc, SERVICE_NO_CHANGE, mode, SERVICE_NO_CHANGE, null, null,
+                std::ptr::null_mut(), null, null, null, null);
+            if mode == 4 {
+                let mut st: SERVICE_STATUS = std::mem::zeroed();
+                ControlService(svc, SERVICE_CONTROL_STOP, &mut st);
+            } else {
+                StartServiceW(svc, 0, null as _);
+            }
+            CloseServiceHandle(svc);
+        }
+        CloseServiceHandle(m);
+    }
+    if mode != 4 { return; }
+    // Служба зупиняється не миттєво й може встигнути знову запустити свої програми.
+    for _ in 0..4 {
+        close_legion_space();
+        std::thread::sleep(Duration::from_millis(700));
+    }
+}
+
 // ---------- вікно й трей ----------
 
 const TRAY_CLASS: &str = "GoPadTray";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
+const WM_TOAST: u32 = WM_APP + 3;
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn main_window() -> HWND { unsafe { FindWindowW(std::ptr::null(), wide(crate::TITLE).as_ptr()) } }
@@ -462,9 +579,21 @@ pub fn show_window() {
 
 pub fn hide_window() { unsafe { ShowWindow(main_window(), SW_HIDE) }; }
 
-/// Другий запуск лише показує вже відкриту програму.
+fn tray_window() -> HWND { unsafe { FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null()) } }
+
+/// Другий запуск лише показує вже відкриту програму, а нова версія замінює стару.
 pub fn already_running() -> bool {
     unsafe {
+        let old = tray_window();
+        let mut title = [0u16; 64];
+        GetWindowTextW(old, title.as_mut_ptr(), title.len() as i32);
+        if !old.is_null() && from_wide(&title) != env!("CARGO_PKG_VERSION") {
+            PostMessageW(old, WM_ENDSESSION, 1, 0); // стара версія коректно завершується
+            for _ in 0..50 {
+                if tray_window().is_null() { return false; }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         for _ in 0..if std::env::args().any(|a| a == "--wait") { 30 } else { 1 } {
             let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
             if h.is_null() { return false; }
@@ -511,6 +640,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     let recreated = *RECREATED.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
     match msg {
         WM_SHOW => show_window(),
+        WM_TOAST => show_toast(),
         WM_TRAY if l as u32 == WM_LBUTTONUP => show_window(),
         WM_TRAY if l as u32 == WM_RBUTTONUP => {
             let menu = CreatePopupMenu();
@@ -531,6 +661,96 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     0
 }
 
+// ---------- сповіщення поверх гри ----------
+
+const TOAST_CLASS: &str = "GoPadToast";
+const TOAST_MS: u32 = 2000;
+static TOAST: Mutex<String> = Mutex::new(String::new());
+
+/// Показує назву пресета вгорі екрана. Не забирає фокус у гри й пропускає дотики.
+pub fn notify(preset: &str) {
+    *TOAST.lock().unwrap() = preset.into();
+    unsafe { PostMessageW(tray_window(), WM_TOAST, 0, 0) };
+}
+
+fn toast_window() -> HWND { unsafe { FindWindowW(wide(TOAST_CLASS).as_ptr(), std::ptr::null()) } }
+
+unsafe fn create_toast(inst: HINSTANCE) {
+    let class = wide(TOAST_CLASS);
+    let mut wc: WNDCLASSW = std::mem::zeroed();
+    wc.lpfnWndProc = Some(toast_proc);
+    wc.hInstance = inst;
+    wc.lpszClassName = class.as_ptr();
+    RegisterClassW(&wc);
+    let style = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+    let h = CreateWindowExW(style, class.as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 1, 1,
+        std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
+    SetLayeredWindowAttributes(h, 0, 240, LWA_ALPHA);
+}
+
+fn toast_font(size: i32, weight: i32) -> HFONT {
+    unsafe { CreateFontW(-size, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as _, 0, 0, CLEARTYPE_QUALITY as _, 0,
+        wide("Segoe UI").as_ptr()) }
+}
+
+unsafe fn show_toast() {
+    let h = toast_window();
+    // На тому екрані, де гра.
+    let mut mi: MONITORINFO = std::mem::zeroed();
+    mi.cbSize = size_of::<MONITORINFO>() as u32;
+    GetMonitorInfoW(MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+    let r = mi.rcMonitor;
+    SetWindowPos(h, HWND_TOPMOST, r.left, r.top, 1, 1, SWP_NOACTIVATE);
+    let px = |v: i32| v * GetDpiForWindow(h).max(96) as i32 / 96;
+
+    let name = wide(&TOAST.lock().unwrap());
+    let dc = GetDC(h);
+    let font = toast_font(px(24), 600);
+    let old = SelectObject(dc, font);
+    let mut size = SIZE { cx: 0, cy: 0 };
+    GetTextExtentPoint32W(dc, name.as_ptr(), name.len() as i32 - 1, &mut size);
+    SelectObject(dc, old);
+    DeleteObject(font);
+    ReleaseDC(h, dc);
+
+    let w = (size.cx + px(56)).clamp(px(240), (r.right - r.left) * 9 / 10);
+    let ht = px(78);
+    SetWindowRgn(h, CreateRoundRectRgn(0, 0, w + 1, ht + 1, px(22), px(22)), 1);
+    SetWindowPos(h, HWND_TOPMOST, (r.left + r.right - w) / 2, r.top + px(18), w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    InvalidateRect(h, std::ptr::null(), 1);
+    SetTimer(h, 1, TOAST_MS, None);
+}
+
+unsafe extern "system" fn toast_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_TIMER => { KillTimer(h, 1); ShowWindow(h, SW_HIDE); }
+        WM_PAINT => {
+            let mut ps: PAINTSTRUCT = std::mem::zeroed();
+            let dc = BeginPaint(h, &mut ps);
+            let mut r: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut r);
+            let px = |v: i32| v * GetDpiForWindow(h).max(96) as i32 / 96;
+            let bg = CreateSolidBrush(0x0030_2720); // BGR
+            FillRect(dc, &r, bg);
+            DeleteObject(bg);
+            SetBkMode(dc, TRANSPARENT as _);
+            let name = TOAST.lock().unwrap().clone();
+            for (text, size, weight, color, top) in [("Пресет", 15, 400, 0x00BC_B0A4, 10), (name.as_str(), 24, 600, 0x004D_9DFF, 30)] {
+                let font = toast_font(px(size), weight);
+                let old = SelectObject(dc, font);
+                SetTextColor(dc, color);
+                let mut t = RECT { left: px(14), top: px(top), right: r.right - px(14), bottom: r.bottom };
+                DrawTextW(dc, wide(text).as_ptr(), -1, &mut t, DT_CENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+                SelectObject(dc, old);
+                DeleteObject(font);
+            }
+            EndPaint(h, &ps);
+        }
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    0
+}
+
 pub fn start_tray() {
     std::thread::spawn(|| unsafe {
         let class = wide(TRAY_CLASS);
@@ -540,9 +760,11 @@ pub fn start_tray() {
         wc.hInstance = inst;
         wc.lpszClassName = class.as_ptr();
         RegisterClassW(&wc);
-        let h = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0,
+        let version = wide(env!("CARGO_PKG_VERSION"));
+        let h = CreateWindowExW(0, class.as_ptr(), version.as_ptr(), 0, 0, 0, 0, 0,
             std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         add_tray(h);
+        create_toast(inst);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

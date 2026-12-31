@@ -10,6 +10,10 @@ mod stub;
 #[cfg(not(windows))]
 pub use stub::*;
 
+/// Чиє вікно зараз на передньому плані.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Foreground { Own, Other(String), Unknown }
+
 /// Стан драйверів для повної заміни геймпада.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Drivers {

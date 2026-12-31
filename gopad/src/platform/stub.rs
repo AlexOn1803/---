@@ -1,4 +1,4 @@
-use super::{Diag, Drivers};
+use super::{Diag, Drivers, Foreground};
 use crate::engine::{Input, Output};
 
 #[derive(Default)]
@@ -20,7 +20,10 @@ impl Backend {
     pub fn diag(&self) -> Diag { Diag::default() }
 }
 
-pub fn foreground_exe() -> Option<String> { None }
+pub fn foreground_exe() -> Foreground { Foreground::Unknown }
+pub fn is_running(_: &str) -> bool { true }
+pub fn notify(_: &str) {}
+pub fn stay_fast() {}
 pub fn running_apps() -> Vec<String> { vec!["cyberpunk2077.exe".into(), "steam.exe".into()] }
 pub fn run(_: &str, _: &str) -> Result<(), String> { Ok(()) }
 pub fn drivers() -> Drivers { Drivers::default() }
@@ -35,3 +38,8 @@ pub fn start_tray() {}
 pub fn show_window() {}
 pub fn hide_window() {}
 pub fn restore_pad() {}
+pub fn legion_space_running() -> bool { std::env::var_os("GOPAD_LEGION").is_some() }
+pub fn close_legion_space() {}
+pub fn legion_service_start() -> Option<u32> { None }
+pub fn set_legion_space(_: bool, _: Option<u32>) -> Result<(), String> { Ok(()) }
+pub fn elevated_task() -> bool { false }

@@ -13,6 +13,7 @@ use eframe::egui;
 pub const TITLE: &str = "GoPad";
 
 fn main() -> eframe::Result {
+    if platform::elevated_task() { return Ok(()); }
     if platform::already_running() { return Ok(()); }
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {

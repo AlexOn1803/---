@@ -3,11 +3,13 @@
 use crate::engine::{Engine, Event, Input, Output};
 use crate::model::Config;
 use crate::platform::{self, Backend, Diag};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(4);
+const LEGION_CHECK: Duration = Duration::from_millis(1500);
 
 /// Стан, який показує екран.
 #[derive(Clone, Default)]
@@ -17,6 +19,8 @@ pub struct Live {
     pub virtual_on: bool,
     pub error: Option<String>,
     pub game: Option<String>,
+    pub save_error: Option<String>,
+    pub legion_space: bool,
     pub diag: Diag,
 }
 
@@ -57,42 +61,95 @@ pub fn preset_for(c: &Config, exe: &str) -> Option<usize> {
     c.presets.iter().position(|p| p.games.iter().any(|g| g.eq_ignore_ascii_case(exe)))
 }
 
-/// Памʼятає, який пресет людина вибрала сама, щоб повернути його після гри.
+/// Вікна системи, що зʼявляються поверх гри на мить: через них пресет не змінюємо.
+const TRANSIENT: [&str; 6] = ["textinputhost.exe", "shellexperiencehost.exe", "startmenuexperiencehost.exe",
+    "searchhost.exe", "gamebar.exe", "lockapp.exe"];
+
+/// Вибирає пресет під гру. Вибір людини завжди важливіший за автоматику.
 #[derive(Default)]
 pub struct AutoSwitch {
-    game: Option<String>,
-    back: Option<String>,
+    /// Що вибрано поза іграми; це ж зберігається у файл.
+    base: String,
+    /// Пресети, вибрані вручну просто в грі: діють для неї до виходу з GoPad.
+    pins: HashMap<String, String>,
+    program: Option<String>,
+    candidate: Option<String>,
+    in_game: bool,
 }
 
 impl AutoSwitch {
-    /// Викликається, коли на передньому плані інша програма. Повертає новий активний пресет.
+    pub fn new(c: &Config) -> Self {
+        AutoSwitch { base: c.presets[c.active].name.clone(), ..Default::default() }
+    }
+
+    /// Повідомляє програму на передньому плані; повертає пресет, на який слід перейти.
     pub fn focus(&mut self, c: &Config, exe: &str) -> Option<usize> {
-        if exe == "gopad.exe" || self.game.as_deref() == Some(exe) { return None; }
-        self.game = Some(exe.into());
-        if !c.auto_switch { self.back = None; return None; }
-        match preset_for(c, exe) {
+        if TRANSIENT.contains(&exe) { return None; }
+        // Alt+Tab на мить показує інші вікна, тож зважаємо лише на те, що втрималося.
+        let steady = self.candidate.as_deref() == Some(exe);
+        self.candidate = Some(exe.into());
+        if !steady || self.program.as_deref() == Some(exe) { return None; }
+        self.program = Some(exe.into());
+        let index = |n: &str| c.presets.iter().position(|p| p.name == n);
+        let target = match preset_for(c, exe).filter(|_| c.auto_switch) {
             Some(i) => {
-                self.back.get_or_insert_with(|| c.presets[c.active].name.clone());
-                (i != c.active).then_some(i)
+                self.in_game = true;
+                self.pins.get(exe).and_then(|n| index(n)).or(Some(i))
             }
-            None => {
-                let back = self.back.take()?;
-                c.presets.iter().position(|p| p.name == back).filter(|i| *i != c.active)
-            }
+            None if std::mem::take(&mut self.in_game) && c.auto_switch => index(&self.base),
+            None => { self.base.clone_from(&c.presets[c.active].name); None }
+        };
+        target.filter(|i| *i != c.active)
+    }
+
+    fn game(&self) -> Option<&str> { self.program.as_deref().filter(|_| self.in_game) }
+
+    /// Гру закрито, хоч на екрані досі GoPad: далі вибір стосується вже не її.
+    pub fn leave(&mut self, c: &Config) -> Option<usize> {
+        self.in_game = false;
+        self.program = None;
+        self.candidate = None;
+        c.presets.iter().position(|p| p.name == self.base).filter(|i| *i != c.active && c.auto_switch)
+    }
+
+    /// Людина сама вибрала пресет: на екрані або кнопкою.
+    pub fn manual(&mut self, name: &str) {
+        match &self.program {
+            Some(p) if self.in_game => { self.pins.insert(p.clone(), name.into()); }
+            _ => self.base = name.into(),
         }
+    }
+
+    pub fn renamed(&mut self, old: &str, new: &str) {
+        for n in self.pins.values_mut().chain([&mut self.base]) { if n == old { *n = new.into(); } }
+    }
+
+    /// Налаштування для файлу: з пресетом людини, а не тимчасовим ігровим.
+    pub fn to_save(&self, c: &Config) -> Config {
+        let mut c = c.clone();
+        if let Some(i) = c.presets.iter().position(|p| p.name == self.base) { c.active = i; }
+        c
     }
 }
 
 fn work(s: Arc<Shared>) {
+    platform::stay_fast();
     let mut backend = Backend::new();
     let mut engine = Engine::default();
-    let mut auto = AutoSwitch::default();
+    let first = s.config.lock().unwrap().clone();
+    let mut auto = AutoSwitch::new(&first);
+    let mut active = (first.active, first.presets[first.active].name.clone());
+    let mut saved = first.clone();
+    let mut pending = first;
+    let mut own_window = false;
+    let mut save_error = None;
     let start = Instant::now();
     let mut last = start;
     let mut slow = start - Duration::from_secs(1);
+    let mut legion_at = slow;
+    let mut legion_space = false;
     let mut virtual_wanted = false;
     let mut error = None;
-    let mut current = String::new();
 
     while !s.stop.load(Ordering::SeqCst) {
         std::thread::sleep(TICK);
@@ -102,6 +159,19 @@ fn work(s: Arc<Shared>) {
 
         let (enabled, preset, want) = {
             let c = s.config.lock().unwrap();
+            let name = &c.presets[c.active].name;
+            if *name != active.1 {
+                // Та сама позиція, а старої назви вже немає – пресет просто перейменували.
+                if c.active == active.0 && !c.presets.iter().any(|p| p.name == active.1) && c.presets.len() == pending.presets.len() {
+                    auto.renamed(&active.1, name);
+                } else {
+                    auto.manual(name);
+                    engine.reset();
+                    platform::notify(name);
+                }
+                active.1.clone_from(name);
+            }
+            active.0 = c.active;
             (c.enabled, c.presets[c.active].clone(), c.virtual_pad && c.enabled)
         };
         if want != virtual_wanted {
@@ -109,14 +179,10 @@ fn work(s: Arc<Shared>) {
             error = backend.set_virtual(want).err();
             if error.is_some() { s.config.lock().unwrap().virtual_pad = false; }
         }
-        if preset.name != current {
-            current = preset.name.clone();
-            engine.reset();
-        }
 
         let (input, connected) = backend.poll();
         let mut out = engine.step(start.elapsed().as_secs_f64() * 1000.0, dt, &input, &preset);
-        if !enabled || s.capture.load(Ordering::SeqCst) {
+        if !enabled || (own_window && s.capture.load(Ordering::SeqCst)) {
             // Геймпад при цьому лишається звичайним геймпадом.
             out = Output { pad: input, ..Default::default() };
         }
@@ -126,20 +192,48 @@ fn work(s: Arc<Shared>) {
         let refresh = now - slow > Duration::from_millis(400);
         if refresh {
             slow = now;
-            if let Some(exe) = platform::foreground_exe() {
-                let mut c = s.config.lock().unwrap();
-                if let Some(i) = auto.focus(&c, &exe) { c.active = i; }
+            let front = platform::foreground_exe();
+            own_window = front == platform::Foreground::Own;
+            let mut c = s.config.lock().unwrap();
+            let next = match front {
+                platform::Foreground::Other(exe) => auto.focus(&c, &exe),
+                _ if auto.game().is_some_and(|g| !platform::is_running(g)) => auto.leave(&c),
+                _ => None,
+            };
+            if let Some(i) = next {
+                c.active = i;
+                active = (i, c.presets[i].name.clone());
+                engine.reset();
+                platform::notify(&active.1);
+            }
+            // Зберігаємо, щойно зміни припинилися: інакше писали б файл на кожну літеру назви.
+            let now = auto.to_save(&c);
+            drop(c);
+            if now != saved && now == pending {
+                save_error = now.save().err().map(|e| format!("Не вдалося зберегти налаштування: {e}"));
+                saved = now;
+            } else {
+                pending = now;
             }
         }
+        if now - legion_at > LEGION_CHECK {
+            legion_at = now;
+            legion_space = platform::legion_space_running();
+            if legion_space && s.config.lock().unwrap().block_legion_space { platform::close_legion_space(); }
+        }
         let mut live = s.live.lock().unwrap();
+        live.legion_space = legion_space;
         live.input = input;
         live.connected = connected;
         live.virtual_on = virtual_wanted && error.is_none();
         live.error.clone_from(&error);
-        live.game.clone_from(&auto.game);
+        live.game.clone_from(&auto.program);
+        live.save_error.clone_from(&save_error);
         if refresh { live.diag = backend.diag(); }
     }
     backend.apply(&Output::default());
+    let last = auto.to_save(&s.config.lock().unwrap());
+    if last != saved { let _ = last.save(); }
     let _ = backend.set_virtual(false);
     s.stopped.store(true, Ordering::SeqCst);
 }
@@ -163,25 +257,90 @@ fn handle(s: &Shared, e: Event, error: &mut Option<String>) {
 mod tests {
     use super::*;
 
+    /// Робочий стіл – 0, гра game.exe – пресет 2.
+    fn setup() -> (Config, AutoSwitch) {
+        let mut c = Config::default();
+        c.presets[2].games = vec!["game.exe".into()];
+        let a = AutoSwitch::new(&c);
+        (c, a)
+    }
+
+    /// Програма втрималася на передньому плані.
+    fn go(c: &mut Config, a: &mut AutoSwitch, exe: &str) -> usize {
+        for _ in 0..3 { if let Some(i) = a.focus(c, exe) { c.active = i; } }
+        c.active
+    }
+
+    fn pick(c: &mut Config, a: &mut AutoSwitch, i: usize) {
+        c.active = i;
+        a.manual(&c.presets[i].name);
+    }
+
     #[test]
     fn game_switches_preset_and_back() {
-        let mut c = Config::default();
-        c.active = 1;
-        c.presets[2].games = vec!["game.exe".into()];
-        let mut a = AutoSwitch::default();
-        assert_eq!(a.focus(&c, "steam.exe"), None);
-        assert_eq!(a.focus(&c, "game.exe"), Some(2));
-        c.active = 2;
-        assert_eq!(a.focus(&c, "gopad.exe"), None);
-        c.active = 0; // людина вибрала інший пресет прямо в грі
+        let (mut c, mut a) = setup();
+        assert_eq!(go(&mut c, &mut a, "steam.exe"), 0);
+        assert_eq!(go(&mut c, &mut a, "game.exe"), 2);
+        assert_eq!(a.to_save(&c).active, 0);
+        assert_eq!(go(&mut c, &mut a, "explorer.exe"), 0);
+    }
+
+    #[test]
+    fn manual_choice_on_desktop_stays() {
+        let (mut c, mut a) = setup();
+        go(&mut c, &mut a, "game.exe");
+        go(&mut c, &mut a, "explorer.exe");
+        pick(&mut c, &mut a, 1);
+        assert_eq!(go(&mut c, &mut a, "chrome.exe"), 1);
+        assert_eq!(a.to_save(&c).active, 1);
+        assert_eq!(go(&mut c, &mut a, "game.exe"), 2);
+        assert_eq!(go(&mut c, &mut a, "explorer.exe"), 1);
+    }
+
+    #[test]
+    fn manual_choice_in_game_is_remembered_for_it() {
+        let (mut c, mut a) = setup();
+        go(&mut c, &mut a, "game.exe");
+        pick(&mut c, &mut a, 1);
+        assert_eq!(go(&mut c, &mut a, "explorer.exe"), 0);
+        assert_eq!(go(&mut c, &mut a, "game.exe"), 1);
+    }
+
+    #[test]
+    fn choice_after_closed_game_is_not_tied_to_it() {
+        let (mut c, mut a) = setup();
+        go(&mut c, &mut a, "game.exe");
+        assert_eq!(a.leave(&c), Some(0));
+        c.active = 0;
+        pick(&mut c, &mut a, 1);
+        assert_eq!(go(&mut c, &mut a, "explorer.exe"), 1);
+        assert_eq!(go(&mut c, &mut a, "game.exe"), 2);
+    }
+
+    #[test]
+    fn brief_and_system_windows_are_ignored() {
+        let (mut c, mut a) = setup();
+        go(&mut c, &mut a, "game.exe");
+        assert_eq!(a.focus(&c, "explorer.exe"), None);
         assert_eq!(a.focus(&c, "game.exe"), None);
-        assert_eq!(a.focus(&c, "explorer.exe"), Some(1));
+        assert_eq!(go(&mut c, &mut a, "textinputhost.exe"), 2);
+    }
+
+    #[test]
+    fn rename_keeps_choice() {
+        let (mut c, mut a) = setup();
+        c.presets[0].name = "Нова".into();
+        a.renamed("Геймпад", "Нова");
+        go(&mut c, &mut a, "game.exe");
+        assert_eq!(go(&mut c, &mut a, "explorer.exe"), 0);
     }
 
     #[test]
     fn auto_switch_can_be_disabled() {
-        let mut c = Config { auto_switch: false, ..Default::default() };
-        c.presets[2].games = vec!["game.exe".into()];
-        assert_eq!(AutoSwitch::default().focus(&c, "game.exe"), None);
+        let (mut c, mut a) = setup();
+        c.auto_switch = false;
+        assert_eq!(go(&mut c, &mut a, "game.exe"), 0);
+        pick(&mut c, &mut a, 1);
+        assert_eq!(go(&mut c, &mut a, "explorer.exe"), 1);
     }
 }

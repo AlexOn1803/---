@@ -8,7 +8,7 @@ use crate::runtime::{Live, Shared};
 use eframe::egui::{self, vec2, Align, Align2, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const BG: Color32 = Color32::from_rgb(0x14, 0x18, 0x1E);
 const CARD: Color32 = Color32::from_rgb(0x20, 0x27, 0x30);
@@ -27,7 +27,7 @@ const VIGEM_URL: &str = "https://github.com/nefarius/ViGEmBus/releases/latest";
 const HIDHIDE_URL: &str = "https://github.com/nefarius/HidHide/releases/latest";
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Buttons, Combos, Sticks, Preset, Test, Settings }
+enum Tab { Buttons, Combos, Sticks, Preset, Settings }
 
 /// Що саме редагується на екрані вибору дії.
 #[derive(Clone, Copy, PartialEq)]
@@ -50,7 +50,6 @@ pub struct App {
     apps: Vec<String>,
     note: Option<String>,
     confirm_delete: bool,
-    save_at: Option<Instant>,
     hide_frames: u8,
 }
 
@@ -60,7 +59,7 @@ impl App {
         let mut app = App {
             shared, tab: Tab::Buttons, page: Page::Main, kind: Kind::Default, captured: 0,
             drivers: platform::drivers(), autostart: platform::autostart(), apps: vec![], note: None,
-            confirm_delete: false, save_at: None, hide_frames: if hidden { 3 } else { 0 },
+            confirm_delete: false, hide_frames: if hidden { 3 } else { 0 },
         };
         #[cfg(debug_assertions)]
         app.open_for_screenshot();
@@ -77,7 +76,6 @@ impl App {
             "combos" => self.tab = Tab::Combos,
             "sticks" => self.tab = Tab::Sticks,
             "preset" => self.open_tab(Tab::Preset),
-            "test" => self.tab = Tab::Test,
             "settings" => self.tab = Tab::Settings,
             "combo" => self.page = Page::Combo(0),
             "keys" => { self.page = Page::Action(Target::Button(Btn::LegionR)); self.kind = Kind::Keys }
@@ -121,7 +119,8 @@ impl eframe::App for App {
         if ctx.input(|i| i.viewport().close_requested()) && cfg!(windows) {
             // Хрестик ховає програму в трей: перепризначення працює далі.
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.save_now();
+            self.page = Page::Main;
+            self.shared.capture.store(false, Ordering::SeqCst);
             platform::hide_window();
         }
         if self.hide_frames > 0 {
@@ -158,33 +157,24 @@ impl eframe::App for App {
                 c.active = s.active;
             }
             *s = c;
-            self.save_at = Some(Instant::now() + Duration::from_millis(700));
         }
-        if self.save_at.is_some_and(|t| Instant::now() >= t) { self.save_now(); }
         ctx.request_repaint_after(Duration::from_millis(if ctx.input(|i| i.focused) { 40 } else { 500 }));
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
-        self.save_now();
         crate::runtime::shutdown();
         platform::restore_pad();
     }
 }
 
 impl App {
-    fn save_now(&mut self) {
-        if self.save_at.take().is_none() { return; }
-        let c = self.shared.config.lock().unwrap().clone();
-        if let Err(e) = c.save() { self.note = Some(format!("Не вдалося зберегти налаштування: {e}")); }
-    }
-
     // ---------- бічна панель ----------
 
     fn sidebar(&mut self, ui: &mut Ui, c: &mut Config, live: &Live) {
         let w = ui.available_width();
         let (text, fill, color) = if c.enabled { ("Увімкнено", ACCENT, ON_ACCENT) } else { ("Вимкнено", RAISED, TEXT) };
         if big(ui, vec2(w, 54.0), text, fill, color, 19.0).clicked() { c.enabled = !c.enabled; }
-        let (state, color) = match (&live.error, live.connected) {
+        let (state, color) = match (live.save_error.as_ref().or(live.error.as_ref()), live.connected) {
             (Some(e), _) => (e.as_str(), BAD),
             (None, false) => ("Геймпад не знайдено", BAD),
             (None, true) if live.virtual_on => ("Повна заміна працює", GOOD),
@@ -204,7 +194,7 @@ impl App {
             }
         });
         if big(ui, vec2(w, TOUCH), "+ Новий пресет", CARD, TEXT, 16.0).clicked() {
-            c.presets.push(Preset { name: c.free_name("Новий пресет"), ..Default::default() });
+            c.presets.push(common(&c.free_name("Новий пресет")));
             c.active = c.presets.len() - 1;
             self.open_tab(Tab::Preset);
         }
@@ -212,8 +202,8 @@ impl App {
 
     fn main(&mut self, ui: &mut Ui, c: &mut Config, live: &Live) {
         let tabs = [(Tab::Buttons, "Кнопки"), (Tab::Combos, "Комбінації"), (Tab::Sticks, "Стіки"),
-            (Tab::Preset, "Пресет"), (Tab::Test, "Перевірка"), (Tab::Settings, "Налаштування")];
-        let w = (ui.available_width() - GAP * 5.0) / 6.0;
+            (Tab::Preset, "Пресет"), (Tab::Settings, "Налаштування")];
+        let w = (ui.available_width() - GAP * 4.0) / 5.0;
         ui.horizontal(|ui| for (t, name) in tabs {
             if choice(ui, vec2(w, TOUCH), name, self.tab == t).clicked() { self.open_tab(t); }
         });
@@ -224,7 +214,6 @@ impl App {
             Tab::Combos => self.combos_tab(ui, c),
             Tab::Sticks => self.sticks_tab(ui, c),
             Tab::Preset => self.preset_tab(ui, c),
-            Tab::Test => self.test_tab(ui, live),
             Tab::Settings => self.settings_tab(ui, c, live),
         });
     }
@@ -235,6 +224,10 @@ impl App {
         const LEFT: [Btn; 10] = [Btn::LT, Btn::LB, Btn::LegionL, Btn::View, Btn::Up, Btn::Down, Btn::Left, Btn::Right, Btn::L3, Btn::Y1];
         const RIGHT: [Btn; 10] = [Btn::RT, Btn::RB, Btn::LegionR, Btn::Menu, Btn::Y, Btn::X, Btn::B, Btn::A, Btn::R3, Btn::Y2];
         let pressed = live.input.pressed();
+        if live.legion_space && !c.block_legion_space {
+            let w = ui.available_width() - 6.0;
+            if row(ui, w, 50.0, "Legion Space теж реагує на кнопки Legion", "Вимкнути його", false) { self.set_block(c, true); }
+        }
         pad_warning(ui, c, live);
         let total = ui.available_width() - 6.0;
         let mid = (total * 0.36).clamp(220.0, 420.0);
@@ -254,7 +247,15 @@ impl App {
             ui.vertical(|ui| {
                 ui.set_width(mid);
                 if let Some(b) = device(ui, mid, &live.input, p) { open = Some(b); }
-                ui.label(RichText::new("Торкніться кнопки, щоб змінити її дію. Натиснуті кнопки підсвічуються.").size(14.0).color(MUTED));
+                gauges(ui, mid, &live.input);
+                ui.label(RichText::new("Торкніться кнопки, щоб змінити її дію. Натисніть її на приставці – вона підсвітиться.").size(14.0).color(MUTED));
+                if live.connected && !live.diag.raw_open && cfg!(windows) {
+                    ui.label(RichText::new("Кнопок Legion, Y1 та Y2 не видно: немає службового каналу. Надішліть звіт.").size(14.0).color(BAD));
+                }
+                if big(ui, vec2(mid, TOUCH), "Скопіювати звіт", CARD, TEXT, 15.0).clicked() {
+                    ui.ctx().copy_text(report(live));
+                    self.note = Some("Звіт скопійовано. Вставте його в чат".into());
+                }
             });
             column(ui, &RIGHT, &mut open);
         });
@@ -375,24 +376,6 @@ impl App {
         });
     }
 
-    fn test_tab(&mut self, ui: &mut Ui, live: &Live) {
-        ui.label(RichText::new("Натисніть кожну кнопку приставки: вона має підсвітитися.").color(MUTED));
-        let pressed = live.input.pressed();
-        ui.horizontal_wrapped(|ui| for b in Btn::PHYSICAL { chip(ui, b.label(), pressed & b.bit() != 0); });
-        let i = &live.input;
-        ui.label(format!("Лівий стік {:+.2} {:+.2}   Правий стік {:+.2} {:+.2}   LT {:.2}   RT {:.2}", i.lx, i.ly, i.rx, i.ry, i.lt, i.rt));
-        ui.add_space(8.0);
-        let report = report(live);
-        egui::Frame::new().fill(CARD).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
-            ui.set_width(ui.available_width() - 6.0);
-            ui.label(RichText::new(&report).monospace().size(13.0));
-        });
-        if big(ui, vec2(260.0, 50.0), "Скопіювати звіт", ACCENT, ON_ACCENT, 16.0).clicked() {
-            ui.ctx().copy_text(report);
-            self.note = Some("Звіт скопійовано. Вставте його в чат".into());
-        }
-    }
-
     fn settings_tab(&mut self, ui: &mut Ui, c: &mut Config, live: &Live) {
         let w = ui.available_width() - 6.0;
         if toggle(ui, w, "Вмикати пресет разом із грою", "Після гри повертається попередній", c.auto_switch) { c.auto_switch = !c.auto_switch; }
@@ -402,6 +385,9 @@ impl App {
                 Err(e) => self.note = Some(e),
             }
         }
+        let hint = if live.legion_space && c.block_legion_space { "Legion Space ще працює. Вимкніть і ввімкніть цей пункт знову" }
+            else { "Кнопки Legion не відкриватимуть його. Режими живлення Lenovo в ньому теж стануть недоступні" };
+        if toggle(ui, w, "Вимкнути Legion Space", hint, c.block_legion_space) { self.set_block(c, !c.block_legion_space); }
         ui.add_space(8.0);
         heading(ui, "Повна заміна геймпада");
         ui.label(RichText::new("Гра бачить лише те, що ви призначили, без старих натискань. Потрібні два безкоштовні \
@@ -433,8 +419,19 @@ impl App {
         if platform::is_admin() {
             ui.label(RichText::new("Працює з правами адміністратора. Призначені команди теж їх матимуть.").size(14.0).color(MUTED));
         } else if row(ui, w, 58.0, "Перезапустити як адміністратор", "Якщо кнопки не діють у грі, запущеній від адміністратора", false) {
-            self.save_now();
             platform::restart_as_admin();
+        }
+    }
+
+    /// Windows при цьому просить дозвіл адміністратора: у Legion Space є своя служба.
+    fn set_block(&mut self, c: &mut Config, block: bool) {
+        if block {
+            // Уже вимкнену службу не запамʼятовуємо, інакше її не вдалося б повернути.
+            if let Some(s) = platform::legion_service_start().filter(|s| *s != 4) { c.legion_service_start = Some(s); }
+        }
+        match platform::set_legion_space(!block, c.legion_service_start) {
+            Ok(()) => { c.block_legion_space = block; self.note = None; }
+            Err(e) => self.note = Some(e),
         }
     }
 
@@ -691,6 +688,33 @@ fn device(ui: &mut Ui, w: f32, input: &Input, preset: &Preset) -> Option<Btn> {
         touch(ui, Rect::from_center_size(c, vec2(5.2 * u, 5.2 * u)), b);
     }
     hit
+}
+
+/// Живі покази: стіки як кола з точкою, курки як смужки.
+fn gauges(ui: &mut Ui, w: f32, i: &Input) {
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 118.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, 9.0, CARD);
+    let half = rect.split_left_right_at_fraction(0.5);
+    for (r, x, y, t, stick, trigger) in
+        [(half.0, i.lx, i.ly, i.lt, "Лівий", "LT"), (half.1, i.rx, i.ry, i.rt, "Правий", "RT")]
+    {
+        let r = r.shrink(10.0);
+        let radius = 28.0;
+        let c = Pos2::new(r.left() + radius + 2.0, r.top() + radius + 2.0);
+        p.circle_filled(c, radius, BG);
+        p.line_segment([c - vec2(radius, 0.0), c + vec2(radius, 0.0)], Stroke::new(1.0, RAISED));
+        p.line_segment([c - vec2(0.0, radius), c + vec2(0.0, radius)], Stroke::new(1.0, RAISED));
+        p.circle_filled(c + vec2(x, -y) * (radius - 6.0), 6.0, ACCENT);
+        let left = c.x + radius + 10.0;
+        for (n, (text, color)) in [(stick.to_string(), TEXT), (format!("X {x:+.2}"), MUTED), (format!("Y {y:+.2}"), MUTED)].into_iter().enumerate() {
+            p.text(Pos2::new(left, r.top() + 2.0 + n as f32 * 19.0), Align2::LEFT_TOP, text, FontId::proportional(14.0), color);
+        }
+        let bar = Rect::from_min_max(Pos2::new(r.left() + 26.0, r.bottom() - 18.0), Pos2::new(r.right(), r.bottom() - 6.0));
+        p.text(Pos2::new(r.left(), bar.center().y), Align2::LEFT_CENTER, trigger, FontId::proportional(14.0), TEXT);
+        p.rect_filled(bar, 6.0, BG);
+        if t > 0.01 { p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * t.min(1.0), bar.height())), 6.0, ACCENT); }
+    }
 }
 
 // ---------- складники ----------
