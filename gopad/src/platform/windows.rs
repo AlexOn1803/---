@@ -1,0 +1,590 @@
+use super::{Diag, Drivers};
+use crate::engine::{Input, Output};
+use crate::keys::Key;
+use crate::model::{Btn, Config, Mouse};
+use crate::raw;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use vigem_client::{Client, TargetId, XButtons, XGamepad, Xbox360Wired};
+use windows_sys::Win32::Devices::DeviceAndDriverInstallation as cm;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Media::timeBeginPeriod;
+use windows_sys::Win32::System::LibraryLoader::*;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const RESCAN: Duration = Duration::from_secs(1);
+
+fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+fn from_wide(b: &[u16]) -> String {
+    String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
+}
+
+// ---------- XInput ----------
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct XState { packet: u32, buttons: u16, lt: u8, rt: u8, lx: i16, ly: i16, rx: i16, ry: i16 }
+
+/// XINPUT_CAPABILITIES_EX: недокументована, але стабільна з Windows 8.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct XCapsEx { caps: [u8; 20], vid: u16, pid: u16, version: u16, unk1: u16, unk2: u32 }
+
+struct XInput {
+    get: unsafe extern "system" fn(u32, *mut XState) -> u32,
+    caps_ex: Option<unsafe extern "system" fn(u32, u32, u32, *mut XCapsEx) -> u32>,
+}
+
+impl XInput {
+    fn load() -> Option<XInput> {
+        unsafe {
+            let lib = LoadLibraryExW(wide("xinput1_4.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if lib.is_null() { return None; }
+            let get = GetProcAddress(lib, c"XInputGetState".as_ptr() as _)?;
+            let caps = GetProcAddress(lib, 108 as *const u8);
+            Some(XInput { get: std::mem::transmute(get), caps_ex: caps.map(|f| std::mem::transmute(f)) })
+        }
+    }
+
+    fn state(&self, i: u32) -> Option<XState> {
+        let mut s = XState::default();
+        (unsafe { (self.get)(i, &mut s) } == 0).then_some(s)
+    }
+
+    fn ids(&self, i: u32) -> (u16, u16) {
+        let mut c = XCapsEx::default();
+        match self.caps_ex {
+            Some(f) if unsafe { f(1, i, 0, &mut c) } == 0 => (c.vid, c.pid),
+            _ => (0, 0),
+        }
+    }
+
+    /// Вбудований геймпад, а якщо його не впізнано – перший справжній.
+    fn find(&self, skip: Option<u32>) -> Option<(u32, u16, u16)> {
+        let found: Vec<_> = (0..4)
+            .filter(|i| Some(*i) != skip && self.state(*i).is_some())
+            .map(|i| { let (v, p) = self.ids(i); (i, v, p) })
+            .collect();
+        found.iter().find(|f| f.1 == raw::VID).or(found.first()).copied()
+    }
+}
+
+const XMAP: [(u16, Btn); 14] = [
+    (0x0001, Btn::Up), (0x0002, Btn::Down), (0x0004, Btn::Left), (0x0008, Btn::Right),
+    (0x0010, Btn::Menu), (0x0020, Btn::View), (0x0040, Btn::L3), (0x0080, Btn::R3),
+    (0x0100, Btn::LB), (0x0200, Btn::RB), (0x1000, Btn::A), (0x2000, Btn::B),
+    (0x4000, Btn::X), (0x8000, Btn::Y),
+];
+
+fn axis(v: i16) -> f32 { (v as f32 / 32767.0).max(-1.0) }
+fn unaxis(v: f32) -> i16 { (v.clamp(-1.0, 1.0) * 32767.0) as i16 }
+
+fn from_x(s: &XState) -> Input {
+    Input {
+        buttons: XMAP.iter().filter(|(b, _)| s.buttons & b != 0).fold(0, |m, (_, b)| m | b.bit()),
+        lx: axis(s.lx), ly: axis(s.ly), rx: axis(s.rx), ry: axis(s.ry),
+        lt: s.lt as f32 / 255.0, rt: s.rt as f32 / 255.0,
+    }
+}
+
+fn to_x(i: &Input) -> XGamepad {
+    let mut b = XMAP.iter().filter(|(_, b)| i.buttons & b.bit() != 0).fold(0, |m, (x, _)| m | x);
+    if i.buttons & Btn::Guide.bit() != 0 { b |= 0x0400; }
+    XGamepad {
+        buttons: XButtons { raw: b },
+        left_trigger: (i.lt * 255.0) as u8, right_trigger: (i.rt * 255.0) as u8,
+        thumb_lx: unaxis(i.lx), thumb_ly: unaxis(i.ly), thumb_rx: unaxis(i.rx), thumb_ry: unaxis(i.ry),
+    }
+}
+
+// ---------- службовий канал: Legion L/R, Y1, Y2 ----------
+
+#[derive(Default)]
+struct RawState { open: bool, report: Vec<u8>, devices: Vec<String> }
+
+fn raw_reader(state: Arc<Mutex<RawState>>) {
+    let set = |f: &dyn Fn(&mut RawState)| f(&mut state.lock().unwrap());
+    let Ok(mut api) = hidapi::HidApi::new() else { return };
+    loop {
+        let _ = api.refresh_devices();
+        let ours: Vec<_> = api.device_list()
+            .filter(|d| d.vendor_id() == raw::VID && raw::PIDS.contains(&d.product_id())).collect();
+        let list: Vec<String> = ours.iter().map(|d| format!("{:04X}:{:04X} інтерфейс {} сторінка {:04X}:{:04X}",
+            d.vendor_id(), d.product_id(), d.interface_number(), d.usage_page(), d.usage())).collect();
+        set(&|s| s.devices = list.clone());
+        let dev = ours.iter()
+            .find(|d| d.usage_page() == raw::USAGE_PAGE && d.interface_number() == raw::INTERFACE)
+            .and_then(|d| d.open_device(&api).ok());
+        if let Some(dev) = dev {
+            set(&|s| s.open = true);
+            let mut buf = [0u8; 64];
+            // Лише читаємо: у контролер програма нічого не записує.
+            while let Ok(n) = dev.read_timeout(&mut buf, 1000) {
+                if n > 0 { set(&|s| s.report = buf[..n].to_vec()); }
+            }
+            set(&|s| { s.open = false; s.report.clear(); });
+        }
+        std::thread::sleep(RESCAN);
+    }
+}
+
+// ---------- клавіатура й миша ----------
+
+fn key_input(k: &Key, down: bool) -> INPUT {
+    let mut flags = if down { 0 } else { KEYEVENTF_KEYUP };
+    if k.ext { flags |= KEYEVENTF_EXTENDEDKEY; }
+    if k.scan != 0 { flags |= KEYEVENTF_SCANCODE; }
+    INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT {
+        wVk: k.vk, wScan: k.scan, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+}
+
+fn mouse_input(dx: i32, dy: i32, data: i32, flags: u32) -> INPUT {
+    INPUT { r#type: INPUT_MOUSE, Anonymous: INPUT_0 { mi: MOUSEINPUT {
+        dx, dy, mouseData: data as u32, dwFlags: flags, time: 0, dwExtraInfo: 0 } } }
+}
+
+fn mouse_button(m: Mouse, down: bool) -> INPUT {
+    let (on, off, data) = match m {
+        Mouse::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, 0),
+        Mouse::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, 0),
+        Mouse::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0),
+        Mouse::Back => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 1),
+        _ => (MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, 2),
+    };
+    mouse_input(0, 0, data, if down { on } else { off })
+}
+
+/// Ціла частина накопиченого значення; дробова лишається на наступний раз.
+fn take(acc: &mut f32) -> i32 { let v = acc.trunc(); *acc -= v; v as i32 }
+
+// ---------- головне ----------
+
+pub struct Backend {
+    x: Option<XInput>,
+    slot: Option<(u32, u16, u16)>,
+    scanned: Option<Instant>,
+    raw: Arc<Mutex<RawState>>,
+    keys: Vec<&'static Key>,
+    mouse: Vec<Mouse>,
+    acc: [f32; 4],
+    pad: Option<Xbox360Wired<Client>>,
+    pad_slot: Option<u32>,
+}
+
+impl Backend {
+    pub fn new() -> Self {
+        restore_pad(); // якщо минулого разу програму вимкнули аварійно
+        unsafe { timeBeginPeriod(2) };
+        let raw = Arc::new(Mutex::new(RawState::default()));
+        let r = raw.clone();
+        std::thread::spawn(move || raw_reader(r));
+        Backend { x: XInput::load(), slot: None, scanned: None, raw, keys: vec![], mouse: vec![],
+            acc: [0.0; 4], pad: None, pad_slot: None }
+    }
+
+    pub fn poll(&mut self) -> (Input, bool) {
+        let raw = raw::buttons(&self.raw.lock().unwrap().report);
+        let Some(x) = &self.x else { return (raw_only(raw), raw.is_some()) };
+        if self.pad.is_some() && self.pad_slot.is_none() {
+            self.pad_slot = self.pad.as_mut().and_then(|p| p.get_user_index().ok());
+        }
+        let mut state = self.slot.and_then(|s| x.state(s.0));
+        // Опитувати порожні гнізда повільно, тому шукаємо не частіше ніж раз на секунду.
+        let unsure = state.is_none() || self.slot.is_none_or(|s| s.1 != raw::VID);
+        if unsure && self.scanned.is_none_or(|t| t.elapsed() > RESCAN) {
+            self.scanned = Some(Instant::now());
+            // Поки невідомо, яке гніздо наше віртуальне, беремо лише впізнаний геймпад.
+            let blind = self.pad.is_some() && self.pad_slot.is_none();
+            self.slot = x.find(self.pad_slot).filter(|s| !blind || s.1 == raw::VID);
+            state = self.slot.and_then(|s| x.state(s.0));
+        }
+        match state {
+            Some(s) => {
+                let mut i = from_x(&s);
+                let extra = [Btn::LegionL, Btn::LegionR, Btn::Y1, Btn::Y2].iter().fold(0, |m, b| m | b.bit());
+                i.buttons |= raw.unwrap_or(0) & extra;
+                (i, true)
+            }
+            None => (raw_only(raw), raw.is_some()),
+        }
+    }
+
+    pub fn apply(&mut self, o: &Output) {
+        let mut ev: Vec<INPUT> = vec![];
+        for k in self.keys.iter().rev() {
+            if !o.keys.iter().any(|n| n.name == k.name) { ev.push(key_input(k, false)); }
+        }
+        for k in &o.keys {
+            if !self.keys.iter().any(|n| n.name == k.name) { ev.push(key_input(k, true)); }
+        }
+        for m in &self.mouse { if !o.mouse.contains(m) { ev.push(mouse_button(*m, false)); } }
+        for m in &o.mouse { if !self.mouse.contains(m) { ev.push(mouse_button(*m, true)); } }
+        self.keys = o.keys.clone();
+        self.mouse = o.mouse.clone();
+
+        for (a, v) in self.acc.iter_mut().zip([o.dx, o.dy, o.wheel, o.hwheel]) { *a += v; }
+        let (dx, dy) = (take(&mut self.acc[0]), take(&mut self.acc[1]));
+        if dx != 0 || dy != 0 { ev.push(mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE)); }
+        let (w, h) = (take(&mut self.acc[2]), take(&mut self.acc[3]));
+        if w != 0 { ev.push(mouse_input(0, 0, w * 120, MOUSEEVENTF_WHEEL)); }
+        if h != 0 { ev.push(mouse_input(0, 0, h * 120, MOUSEEVENTF_HWHEEL)); }
+        if !ev.is_empty() {
+            unsafe { SendInput(ev.len() as u32, ev.as_ptr(), size_of::<INPUT>() as i32) };
+        }
+        if let Some(p) = &mut self.pad { let _ = p.update(&to_x(&o.pad)); }
+    }
+
+    /// Вмикає повну заміну: віртуальний геймпад для ігор, справжній приховано.
+    pub fn set_virtual(&mut self, on: bool) -> Result<(), String> {
+        if !on {
+            restore_pad();
+            self.pad = None; // від’єднується сам
+            self.pad_slot = None;
+            self.scanned = None;
+            return Ok(());
+        }
+        if self.pad.is_some() { return Ok(()); }
+        let client = Client::connect().map_err(|e| format!("ViGEmBus не відповідає: {e}"))?;
+        let mut pad = Xbox360Wired::new(client, TargetId::XBOX360_WIRED);
+        // Спершу ховаємо справжній: якщо не вийде, гра не отримає два геймпади.
+        hide_physical()?;
+        if let Err(e) = pad.plugin().and_then(|_| pad.wait_ready()) {
+            restore_pad();
+            return Err(format!("Не вдалося створити віртуальний геймпад: {e}"));
+        }
+        self.pad_slot = pad.get_user_index().ok();
+        self.pad = Some(pad);
+        self.slot = None;
+        self.scanned = None;
+        Ok(())
+    }
+
+    pub fn diag(&self) -> Diag {
+        let r = self.raw.lock().unwrap();
+        Diag { xinput: self.slot, raw_open: r.open, raw_report: r.report.clone(), devices: r.devices.clone() }
+    }
+}
+
+fn raw_only(raw: Option<u32>) -> Input {
+    let b = raw.unwrap_or(0);
+    let on = |t: Btn| if b & t.bit() != 0 { 1.0 } else { 0.0 };
+    Input { buttons: b, lt: on(Btn::LT), rt: on(Btn::RT), ..Default::default() }
+}
+
+// ---------- HidHide ----------
+
+fn hidhide_cli() -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("ProgramFiles")?)
+        .join(r"Nefarius Software Solutions\HidHide\x64\HidHideCLI.exe");
+    p.exists().then_some(p)
+}
+
+fn hidhide(args: &[&str]) -> Result<(), String> {
+    let cli = hidhide_cli().ok_or("HidHide не встановлено")?;
+    let out = Command::new(cli).args(args).creation_flags(CREATE_NO_WINDOW).output()
+        .map_err(|e| format!("HidHide не запускається: {e}"))?;
+    if out.status.success() { return Ok(()); }
+    Err(format!("HidHide: {}", String::from_utf8_lossy(&out.stderr).trim()))
+}
+
+fn hidden_list() -> PathBuf { Config::path().with_file_name("hidden.json") }
+
+/// Ідентифікатори ігрової частини контролера. Сенсорну панель, клавіатуру й службовий
+/// канал не чіпаємо: вони потрібні системі та нам.
+fn gamepad_instances() -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let filter = wide("HID");
+    let flags = cm::CM_GETIDLIST_FILTER_ENUMERATOR | cm::CM_GETIDLIST_FILTER_PRESENT;
+    unsafe {
+        let mut len = 0;
+        if cm::CM_Get_Device_ID_List_SizeW(&mut len, filter.as_ptr(), flags) != 0 { return out; }
+        let mut buf = vec![0u16; len as usize];
+        if cm::CM_Get_Device_ID_ListW(filter.as_ptr(), buf.as_mut_ptr(), len, flags) != 0 { return out; }
+        for id in buf.split(|c| *c == 0).filter(|s| !s.is_empty()) {
+            let text = String::from_utf16_lossy(id);
+            let up = text.to_uppercase();
+            if !up.starts_with(r"HID\VID_1A86&PID_E31") || !up.contains("&IG_") { continue; }
+            // XInput працює через батьківський USB-вузол, тож ховаємо і його.
+            let (mut node, mut parent, mut name) = (0, 0, [0u16; 512]);
+            if cm::CM_Locate_DevNodeW(&mut node, wide(&text).as_ptr(), cm::CM_LOCATE_DEVNODE_NORMAL) == 0
+                && cm::CM_Get_Parent(&mut parent, node, 0) == 0
+                && cm::CM_Get_Device_IDW(parent, name.as_mut_ptr(), name.len() as u32, 0) == 0
+            {
+                let p = from_wide(&name);
+                if p.to_uppercase().contains("VID_1A86") && !out.contains(&p) { out.push(p); }
+            }
+            out.push(text);
+        }
+    }
+    out
+}
+
+fn hide_physical() -> Result<(), String> {
+    let ids = gamepad_instances();
+    if ids.is_empty() { return Err("Не знайдено вбудований геймпад Legion Go S".into()); }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    hidhide(&["--app-reg", &exe.to_string_lossy()])?;
+    // Спершу записуємо список: навіть після збою геймпад можна буде повернути.
+    let file = hidden_list();
+    std::fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&file, serde_json::to_string(&ids).unwrap()).map_err(|e| e.to_string())?;
+    let hide = || {
+        for id in &ids { hidhide(&["--dev-hide", id])?; }
+        hidhide(&["--cloak-on"])
+    };
+    hide().inspect_err(|_| restore_pad())
+}
+
+/// Знову показує справжній геймпад усім програмам.
+pub fn restore_pad() {
+    let Ok(text) = std::fs::read_to_string(hidden_list()) else { return };
+    let ids: Vec<String> = serde_json::from_str(&text).unwrap_or_default();
+    let ok = ids.iter().all(|id| hidhide(&["--dev-unhide", id]).is_ok());
+    if ok || hidhide_cli().is_none() { let _ = std::fs::remove_file(hidden_list()); }
+}
+
+pub fn drivers() -> Drivers {
+    Drivers { vigem: Client::connect().is_ok(), hidhide: hidhide_cli().is_some() }
+}
+
+// ---------- програми ----------
+
+fn exe_of(hwnd: HWND) -> Option<String> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() { return None; }
+        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(h);
+        if ok == 0 { return None; }
+        from_wide(&buf).rsplit('\\').next().map(str::to_lowercase)
+    }
+}
+
+pub fn foreground_exe() -> Option<String> {
+    let h = unsafe { GetForegroundWindow() };
+    if h.is_null() { None } else { exe_of(h) }
+}
+
+pub fn running_apps() -> Vec<String> {
+    unsafe extern "system" fn each(h: HWND, list: LPARAM) -> BOOL {
+        let list = &mut *(list as *mut Vec<String>);
+        if IsWindowVisible(h) != 0 && GetWindowTextLengthW(h) > 0 {
+            if let Some(e) = exe_of(h) { if !list.contains(&e) { list.push(e); } }
+        }
+        1
+    }
+    let mut list: Vec<String> = vec![];
+    unsafe { EnumWindows(Some(each), &mut list as *mut _ as LPARAM) };
+    list.retain(|e| !["explorer.exe", "gopad.exe", "textinputhost.exe", "applicationframehost.exe"].contains(&e.as_str()));
+    list.sort();
+    list
+}
+
+fn shell(verb: &str, path: &str, args: &str) -> Result<(), String> {
+    let r = unsafe {
+        ShellExecuteW(std::ptr::null_mut(), wide(verb).as_ptr(), wide(path).as_ptr(), wide(args).as_ptr(),
+            std::ptr::null(), SW_SHOWNORMAL)
+    } as isize;
+    if r > 32 { Ok(()) } else { Err(format!("Не вдалося запустити {path}")) }
+}
+
+pub fn run(path: &str, args: &str) -> Result<(), String> { shell("open", path, args) }
+
+pub fn pick_file() -> Option<String> {
+    rfd::FileDialog::new().add_filter("Програми", &["exe", "bat", "cmd", "lnk", "url"])
+        .add_filter("Усі файли", &["*"]).pick_file().map(|p| p.to_string_lossy().into_owned())
+}
+
+pub fn on_screen_keyboard() {
+    let keys: Vec<_> = ["Win", "Ctrl", "O"].iter().filter_map(|k| crate::keys::find(k)).collect();
+    let ev: Vec<_> = keys.iter().map(|k| key_input(k, true))
+        .chain(keys.iter().rev().map(|k| key_input(k, false))).collect();
+    unsafe { SendInput(ev.len() as u32, ev.as_ptr(), size_of::<INPUT>() as i32) };
+}
+
+pub fn is_admin() -> bool { unsafe { IsUserAnAdmin() != 0 } }
+
+pub fn restart_as_admin() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    // Новий екземпляр чекає, доки цей закриється.
+    if shell("runas", &exe.to_string_lossy(), "--wait").is_ok() { quit(); }
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+fn reg(args: &[&str]) -> bool {
+    Command::new("reg.exe").args(args).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
+}
+
+pub fn autostart() -> bool { reg(&["query", RUN_KEY, "/v", "GoPad"]) }
+
+pub fn set_autostart(on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let cmd = format!("\"{}\" --hidden", exe.display());
+    let ok = if on { reg(&["add", RUN_KEY, "/v", "GoPad", "/t", "REG_SZ", "/d", &cmd, "/f"]) }
+        else { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]) };
+    if ok { Ok(()) } else { Err("Не вдалося змінити автозапуск".into()) }
+}
+
+// ---------- вікно й трей ----------
+
+const TRAY_CLASS: &str = "GoPadTray";
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_SHOW: u32 = WM_APP + 2;
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+fn main_window() -> HWND { unsafe { FindWindowW(std::ptr::null(), wide(crate::TITLE).as_ptr()) } }
+
+pub fn show_window() {
+    unsafe {
+        let h = main_window();
+        if h.is_null() { return; }
+        ShowWindow(h, if IsIconic(h) != 0 { SW_RESTORE } else { SW_SHOW });
+        // Windows дозволяє перехопити фокус лише після введення; порожній Alt його імітує.
+        let alt = crate::keys::find("Alt").unwrap();
+        let ev = [key_input(alt, true), key_input(alt, false)];
+        SendInput(2, ev.as_ptr(), size_of::<INPUT>() as i32);
+        SetForegroundWindow(h);
+    }
+}
+
+pub fn hide_window() { unsafe { ShowWindow(main_window(), SW_HIDE) }; }
+
+/// Другий запуск лише показує вже відкриту програму.
+pub fn already_running() -> bool {
+    unsafe {
+        for _ in 0..if std::env::args().any(|a| a == "--wait") { 30 } else { 1 } {
+            let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
+            if h.is_null() { return false; }
+            if std::env::args().any(|a| a == "--wait") { std::thread::sleep(Duration::from_millis(100)); continue; }
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(h, WM_SHOW, 0, 0);
+            return true;
+        }
+        true
+    }
+}
+
+fn quit() {
+    if QUITTING.swap(true, Ordering::SeqCst) { return; }
+    crate::runtime::shutdown();
+    restore_pad();
+    unsafe {
+        let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
+        Shell_NotifyIconW(NIM_DELETE, &tray_data(h));
+    }
+    std::process::exit(0);
+}
+
+fn tray_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut d: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    d.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    d.hWnd = hwnd;
+    d.uID = 1;
+    d
+}
+
+unsafe fn add_tray(hwnd: HWND) {
+    let mut d = tray_data(hwnd);
+    d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    d.uCallbackMessage = WM_TRAY;
+    d.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
+    let tip = wide("GoPad");
+    d.szTip[..tip.len()].copy_from_slice(&tip);
+    Shell_NotifyIconW(NIM_ADD, &d);
+}
+
+unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    static RECREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    let recreated = *RECREATED.get_or_init(|| RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()));
+    match msg {
+        WM_SHOW => show_window(),
+        WM_TRAY if l as u32 == WM_LBUTTONUP => show_window(),
+        WM_TRAY if l as u32 == WM_RBUTTONUP => {
+            let menu = CreatePopupMenu();
+            AppendMenuW(menu, MF_STRING, 1, wide("Відкрити").as_ptr());
+            AppendMenuW(menu, MF_STRING, 2, wide("Вийти").as_ptr());
+            let mut p = POINT { x: 0, y: 0 };
+            GetCursorPos(&mut p);
+            SetForegroundWindow(h);
+            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, h, std::ptr::null());
+            DestroyMenu(menu);
+            match cmd { 1 => show_window(), 2 => quit(), _ => {} }
+        }
+        // Вихід із системи: повертаємо геймпад, доки є час.
+        WM_ENDSESSION if w != 0 => quit(),
+        m if m == recreated => add_tray(h),
+        _ => return DefWindowProcW(h, msg, w, l),
+    }
+    0
+}
+
+pub fn start_tray() {
+    std::thread::spawn(|| unsafe {
+        let class = wide(TRAY_CLASS);
+        let inst = GetModuleHandleW(std::ptr::null());
+        let mut wc: WNDCLASSW = std::mem::zeroed();
+        wc.lpfnWndProc = Some(tray_proc);
+        wc.hInstance = inst;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        let h = CreateWindowExW(0, class.as_ptr(), class.as_ptr(), 0, 0, 0, 0, 0,
+            std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
+        add_tray(h);
+        let mut m: MSG = std::mem::zeroed();
+        while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xinput_round_trip() {
+        for b in 0..16u16 {
+            let bits = 1 << b;
+            if bits & 0x0C00 != 0 { continue; } // Guide і зарезервований біт
+            let x = to_x(&from_x(&XState { buttons: bits, lx: 32767, rt: 255, ..Default::default() }));
+            assert_eq!((x.buttons.raw, x.thumb_lx, x.right_trigger), (bits, 32767, 255));
+        }
+    }
+
+    #[test]
+    fn mouse_fractions_accumulate() {
+        let mut a = 0.0;
+        assert_eq!((0..10).map(|_| { a += 0.25; take(&mut a) }).sum::<i32>(), 2);
+        a = -1.5;
+        assert_eq!((take(&mut a), a), (-1, -0.5));
+    }
+
+    /// Справжній SendInput: клавіша має опинитися в стані системи й зникнути звідти.
+    /// Беремо мультимедійну: Wine не переводить скан-коди у віртуальні клавіші.
+    #[test]
+    fn keys_are_pressed_and_released() {
+        let mut b = Backend::new();
+        let key = crate::keys::find("Гучність -").unwrap();
+        let down = || unsafe { GetAsyncKeyState(key.vk as i32) as u16 & 0x8000 != 0 };
+        b.apply(&Output { keys: vec![key], ..Default::default() });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(down());
+        b.apply(&Output::default());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!down());
+    }
+}

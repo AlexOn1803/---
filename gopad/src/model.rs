@@ -1,0 +1,335 @@
+//! Пресети й налаштування: усе, що зберігається у файлі.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum Btn {
+    A, B, X, Y, LB, RB, LT, RT, L3, R3, Up, Down, Left, Right, View, Menu,
+    LegionL, LegionR, Y1, Y2,
+    /// Кнопка Xbox. Фізично її немає, але віртуальний геймпад уміє її натискати.
+    Guide,
+}
+
+impl Btn {
+    pub const COUNT: usize = 21;
+    pub const PHYSICAL: [Btn; 20] = [
+        Btn::A, Btn::B, Btn::X, Btn::Y, Btn::LB, Btn::RB, Btn::LT, Btn::RT, Btn::L3, Btn::R3,
+        Btn::Up, Btn::Down, Btn::Left, Btn::Right, Btn::View, Btn::Menu,
+        Btn::LegionL, Btn::LegionR, Btn::Y1, Btn::Y2,
+    ];
+
+    pub fn bit(self) -> u32 {
+        1 << self as u32
+    }
+
+    /// Цих кнопок немає у звичайному геймпаді Xbox, тож гра їх не бачить.
+    pub fn is_extra(self) -> bool {
+        matches!(self, Btn::LegionL | Btn::LegionR | Btn::Y1 | Btn::Y2)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Btn::A => "A", Btn::B => "B", Btn::X => "X", Btn::Y => "Y",
+            Btn::LB => "LB", Btn::RB => "RB", Btn::LT => "LT", Btn::RT => "RT",
+            Btn::L3 => "Лівий стік", Btn::R3 => "Правий стік",
+            Btn::Up => "Хрест вгору", Btn::Down => "Хрест вниз",
+            Btn::Left => "Хрест вліво", Btn::Right => "Хрест вправо",
+            Btn::View => "View", Btn::Menu => "Menu",
+            Btn::LegionL => "Legion L", Btn::LegionR => "Legion R",
+            Btn::Y1 => "Y1 (ззаду)", Btn::Y2 => "Y2 (ззаду)",
+            Btn::Guide => "Xbox",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mouse { Left, Right, Middle, Back, Forward, WheelUp, WheelDown }
+
+impl Mouse {
+    pub const ALL: [Mouse; 7] = [Mouse::Left, Mouse::Right, Mouse::Middle, Mouse::Back,
+        Mouse::Forward, Mouse::WheelUp, Mouse::WheelDown];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Mouse::Left => "Ліва кнопка миші", Mouse::Right => "Права кнопка миші",
+            Mouse::Middle => "Середня кнопка миші", Mouse::Back => "Миша: назад",
+            Mouse::Forward => "Миша: вперед", Mouse::WheelUp => "Коліщатко вгору",
+            Mouse::WheelDown => "Коліщатко вниз",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Action {
+    #[default]
+    Default,
+    Off,
+    Pad(Btn),
+    /// Назви клавіш із таблиці `keys`; тримаються всі разом.
+    Keys(Vec<String>),
+    Mouse(Mouse),
+    Run { path: String, args: String },
+    /// Пресет за назвою.
+    Preset(String),
+    NextPreset,
+    ShowApp,
+}
+
+impl Action {
+    pub fn keys(names: &[&str]) -> Action {
+        Action::Keys(names.iter().map(|s| s.to_string()).collect())
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Action::Default => "Без змін".into(),
+            Action::Off => "Вимкнено".into(),
+            Action::Pad(b) => format!("Геймпад: {}", b.label()),
+            Action::Keys(k) if k.is_empty() => "Клавіші не вибрано".into(),
+            Action::Keys(k) => k.join(" + "),
+            Action::Mouse(m) => m.label().into(),
+            Action::Run { path, .. } if path.is_empty() => "Команду не вибрано".into(),
+            Action::Run { path, .. } => {
+                let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or(path);
+                format!("Запустити {name}")
+            }
+            Action::Preset(p) => format!("Пресет «{p}»"),
+            Action::NextPreset => "Наступний пресет".into(),
+            Action::ShowApp => "Відкрити GoPad".into(),
+        }
+    }
+
+    /// Разова дія: спрацьовує один раз, а не тримається разом із кнопкою.
+    pub fn is_one_shot(&self) -> bool {
+        matches!(self, Action::Run { .. } | Action::Preset(_) | Action::NextPreset | Action::ShowApp)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StickMode { Pad, Mouse, Scroll, Keys, Off }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Stick {
+    pub mode: StickMode,
+    /// 1…100, для миші та прокручування.
+    pub speed: f32,
+    /// Мертва зона, 0…0.5.
+    pub deadzone: f32,
+    /// Дії для вгору, вниз, вліво, вправо в режимі `Keys`.
+    pub dirs: [Action; 4],
+}
+
+impl Default for Stick {
+    fn default() -> Self {
+        Stick {
+            mode: StickMode::Pad,
+            speed: 40.0,
+            deadzone: 0.12,
+            dirs: ["W", "S", "A", "D"].map(|k| Action::keys(&[k])),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Combo {
+    pub buttons: Vec<Btn>,
+    pub action: Action,
+}
+
+impl Combo {
+    pub fn mask(&self) -> u32 {
+        self.buttons.iter().fold(0, |m, b| m | b.bit())
+    }
+
+    pub fn buttons_label(&self) -> String {
+        if self.buttons.is_empty() { return "Кнопки не вибрано".into(); }
+        self.buttons.iter().map(|b| b.label()).collect::<Vec<_>>().join(" + ")
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Preset {
+    pub name: String,
+    /// Файли ігор (малими літерами), для яких пресет вмикається сам.
+    pub games: Vec<String>,
+    pub map: BTreeMap<Btn, Action>,
+    pub combos: Vec<Combo>,
+    pub left: Stick,
+    pub right: Stick,
+}
+
+impl Preset {
+    pub fn action(&self, b: Btn) -> &Action {
+        self.map.get(&b).unwrap_or(&Action::Default)
+    }
+
+    /// Чи потрібен віртуальний геймпад, щоб пресет працював повністю.
+    pub fn needs_pad(&self) -> bool {
+        let pad = |a: &Action| matches!(a, Action::Pad(_));
+        self.map.iter().any(|(b, a)| pad(a) || (!b.is_extra() && *a != Action::Default))
+            || self.combos.iter().any(|c| pad(&c.action))
+            || [&self.left, &self.right].iter().any(|s| s.mode != StickMode::Pad)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub presets: Vec<Preset>,
+    pub active: usize,
+    pub enabled: bool,
+    pub auto_switch: bool,
+    /// Повна заміна геймпада через ViGEmBus і HidHide.
+    pub virtual_pad: bool,
+    pub zoom: f32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            presets: default_presets(), active: 0, enabled: true, auto_switch: true,
+            virtual_pad: false, zoom: 1.0,
+        }
+    }
+}
+
+impl Config {
+    pub fn path() -> PathBuf {
+        let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+            .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+        base.join("GoPad").join("config.json")
+    }
+
+    pub fn load() -> Config {
+        let path = Self::path();
+        let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
+        match serde_json::from_str::<Config>(&text) {
+            Ok(mut c) => { c.repair(); c }
+            Err(_) => {
+                // Не затираємо зіпсований файл: у ньому можуть бути пресети користувача.
+                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
+                Config::default()
+            }
+        }
+    }
+
+    pub fn repair(&mut self) {
+        if self.presets.is_empty() { self.presets = default_presets(); }
+        self.active = self.active.min(self.presets.len() - 1);
+        self.zoom = if self.zoom.is_finite() { self.zoom.clamp(0.7, 1.8) } else { 1.0 };
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let path = Self::path();
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        // Через тимчасовий файл, щоб вимкнення живлення не зіпсувало пресети.
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn free_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.presets.iter().any(|p| p.name == n);
+        if !taken(base) { return base.into(); }
+        (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap()
+    }
+
+    /// Змінює назву разом із діями, які на неї посилаються.
+    pub fn rename(&mut self, index: usize, name: &str) {
+        let old = std::mem::replace(&mut self.presets[index].name, name.into());
+        for p in &mut self.presets {
+            let actions = p.map.values_mut().chain(p.combos.iter_mut().map(|c| &mut c.action))
+                .chain(p.left.dirs.iter_mut()).chain(p.right.dirs.iter_mut());
+            for a in actions {
+                if *a == Action::Preset(old.clone()) { *a = Action::Preset(name.into()); }
+            }
+        }
+    }
+}
+
+fn common(name: &str) -> Preset {
+    let mut p = Preset { name: name.into(), ..Default::default() };
+    p.map.insert(Btn::LegionL, Action::ShowApp);
+    p.map.insert(Btn::LegionR, Action::keys(&["Win", "Ctrl", "O"])); // екранна клавіатура Windows
+    p.combos = vec![
+        Combo { buttons: vec![Btn::LegionL, Btn::X], action: Action::keys(&["Win", "PrtSc"]) },
+        Combo { buttons: vec![Btn::LegionL, Btn::Y], action: Action::keys(&["Ctrl", "Shift", "Esc"]) },
+        Combo { buttons: vec![Btn::LegionL, Btn::RB], action: Action::NextPreset },
+    ];
+    p
+}
+
+pub fn default_presets() -> Vec<Preset> {
+    use Btn::*;
+    let pad = common("Геймпад");
+
+    let mut desk = common("Робочий стіл");
+    desk.right.mode = StickMode::Mouse;
+    desk.left.mode = StickMode::Scroll;
+    for (b, a) in [
+        (RT, Action::Mouse(Mouse::Left)), (LT, Action::Mouse(Mouse::Right)),
+        (R3, Action::Mouse(Mouse::Middle)),
+        (A, Action::keys(&["Enter"])), (B, Action::keys(&["Esc"])),
+        (X, Action::keys(&["Backspace"])), (Y, Action::keys(&["Space"])),
+        (LB, Action::Mouse(Mouse::Back)), (RB, Action::Mouse(Mouse::Forward)),
+        (Up, Action::keys(&["Вгору"])), (Down, Action::keys(&["Вниз"])),
+        (Left, Action::keys(&["Вліво"])), (Right, Action::keys(&["Вправо"])),
+        (View, Action::keys(&["Alt", "Tab"])), (Menu, Action::keys(&["Win"])),
+        (Y1, Action::keys(&["Ctrl", "C"])), (Y2, Action::keys(&["Ctrl", "V"])),
+    ] { desk.map.insert(b, a); }
+
+    let mut kbm = common("Клавіатура й миша");
+    kbm.left.mode = StickMode::Keys;
+    kbm.right.mode = StickMode::Mouse;
+    for (b, k) in [
+        (A, "Space"), (B, "Ctrl"), (X, "R"), (Y, "E"), (LB, "Q"), (RB, "F"), (L3, "Shift"),
+        (R3, "V"), (Up, "1"), (Right, "2"), (Down, "3"), (Left, "4"), (View, "Tab"),
+        (Menu, "Esc"), (Y1, "C"), (Y2, "G"),
+    ] { kbm.map.insert(b, Action::keys(&[k])); }
+    kbm.map.insert(RT, Action::Mouse(Mouse::Left));
+    kbm.map.insert(LT, Action::Mouse(Mouse::Right));
+    vec![pad, desk, kbm]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_survives_json_and_all_default_keys_exist() {
+        let c = Config::default();
+        let back: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(c, back);
+        for p in &c.presets {
+            let all = p.map.values().chain(p.combos.iter().map(|c| &c.action))
+                .chain(&p.left.dirs).chain(&p.right.dirs);
+            for a in all {
+                if let Action::Keys(k) = a {
+                    for name in k { assert!(crate::keys::find(name).is_some(), "{name}"); }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn repair_fixes_bad_values() {
+        let mut c: Config = serde_json::from_str(r#"{"presets":[],"active":9,"zoom":50}"#).unwrap();
+        c.repair();
+        assert_eq!((c.presets.len(), c.active), (3, 2));
+        assert_eq!(c.zoom, 1.8);
+    }
+
+    #[test]
+    fn rename_updates_links() {
+        let mut c = Config::default();
+        c.presets[0].map.insert(Btn::Y1, Action::Preset("Робочий стіл".into()));
+        c.rename(1, "ПК");
+        assert_eq!(*c.presets[0].action(Btn::Y1), Action::Preset("ПК".into()));
+        assert_eq!(c.free_name("ПК"), "ПК 2");
+    }
+}
