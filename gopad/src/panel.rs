@@ -83,6 +83,10 @@ pub struct Hw {
     pub cpu: Option<f32>, pub gpu: Option<f32>, pub vram: Option<f32>, pub ram: Option<f32>,
     pub legion: bool, pub admin: bool,
     pub ac: bool, pub battery: Option<u8>,
+    /// Скільки хвилин ще працюватиме від батареї, за оцінкою Windows.
+    pub left: Option<u32>,
+    /// Заряджати лише до 80 %.
+    pub charge_limit: Option<bool>,
     /// Режим і вати, що справді діють.
     pub mode: Option<u32>, pub watts: Option<[u32; 3]>,
     pub temp: Option<u32>, pub fan_rpm: Option<u32>,
@@ -108,7 +112,7 @@ pub enum Cmd {
     Brightness(u8), Volume(u8), Mute,
     Bluetooth(bool), Wifi(bool),
     Size(u32, u32), Rate(u32),
-    Light(u8), Touchpad(bool), TouchVibration(bool), Sleep(u8), Rsr(bool),
+    Light(u8), Touchpad(bool), TouchVibration(bool), Sleep(u8), Rsr(bool), ChargeLimit(bool),
 }
 
 impl Hw {
@@ -126,6 +130,7 @@ impl Hw {
             Cmd::Light(n) => self.light = Some(*n),
             Cmd::Touchpad(on) => self.touchpad = Some(*on),
             Cmd::TouchVibration(on) => self.touch_vibration = Some(*on),
+            Cmd::ChargeLimit(on) => self.charge_limit = Some(*on),
             Cmd::Rsr(on) => self.rsr = Some(*on),
             Cmd::Sleep(m) => self.sleep = Some(*m),
         }
@@ -135,10 +140,19 @@ impl Hw {
 // ---------- елементи ----------
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Tab { #[default] Power, General, Pad, Quick }
+pub enum Tab { #[default] Power, General, Pad, Quick, End }
 
-pub const TABS: [(Tab, &str, &str); 4] = [(Tab::Power, "\u{EC4A}", "Потужність"), (Tab::General, "\u{E713}", "Загальні"),
-    (Tab::Pad, "\u{E7FC}", "Контролер"), (Tab::Quick, "\u{E90F}", "Швидкі дії")];
+pub const TABS: [(Tab, &str, &str); 5] = [(Tab::Power, "\u{EC4A}", "Потужність"), (Tab::General, "\u{E713}", "Загальні"),
+    (Tab::Pad, "\u{E7FC}", "Контролер"), (Tab::Quick, "\u{E90F}", "Швидкі дії"), (Tab::End, "\u{E7E8}", "Живлення")];
+
+/// Як завершити роботу приставки.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End { Sleep, Lock, Restart, Off }
+
+impl End {
+    /// Незбережене в грі зникне, тож перепитуємо.
+    pub fn risky(self) -> bool { matches!(self, End::Restart | End::Off) }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tile { Xbox, Remap, Minimize, Desktop, CloseApp, Tasks, Files, Keyboard, Shot, Mute, Wifi, Bluetooth, Esc, Switch, Full }
@@ -159,7 +173,7 @@ pub enum Slide { Watts(usize), Brightness, Volume, Sleep, Gyro }
 pub enum Act {
     Do(Cmd), Mode(u32), Fan(Fan), Preset(usize), Tile(Tile),
     Monitor(u8), Vibration(u8), Gyro(Gyro),
-    OpenApp, Elevate, BlockLegion,
+    OpenApp, Elevate, BlockLegion, End(End),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +217,8 @@ pub struct View<'a> {
     /// Увімкнено «Повну заміну»: гра бачить віртуальний геймпад.
     pub virtual_on: bool,
     pub gyro: &'a Gyro,
+    /// Чекаємо на друге натискання.
+    pub asked: Option<End>,
 }
 
 const READING: &str = "Читаю стан приставки…";
@@ -240,7 +256,7 @@ impl Column {
 /// Вміст вкладки згори вниз і його повна висота.
 pub fn build(tab: Tab, v: &View) -> (Vec<Item>, f32) {
     let mut c = Column { items: vec![], y: HEAD + 8.0 };
-    let title = match tab { Tab::Power => "Потужність", Tab::General => "Загальні", Tab::Pad => "Контролер", Tab::Quick => "Швидкі дії" };
+    let title = match tab { Tab::Power => "Потужність", Tab::General => "Загальні", Tab::Pad => "Контролер", Tab::Quick => "Швидкі дії", Tab::End => "Живлення" };
     c.full(30.0, Body::Title(title.into()));
     if v.legion_space { c.button("Legion Space теж відкривається. Вимкнути його", Act::BlockLegion); }
     if let Some(e) = &v.hw.error { c.note(e, true); }
@@ -248,6 +264,7 @@ pub fn build(tab: Tab, v: &View) -> (Vec<Item>, f32) {
         Tab::Power => power(&mut c, v),
         Tab::General => general(&mut c, v),
         Tab::Pad => pad(&mut c, v),
+        Tab::End => end(&mut c, v),
         Tab::Quick => for row in TILES.chunks(3) {
             c.row(112.0, row.iter().map(|(t, icon, text)| Body::Tile { icon, text, act: Act::Tile(*t), on: match t {
                 Tile::Remap => v.enabled,
@@ -357,6 +374,30 @@ fn pad(c: &mut Column, v: &View) {
     if hw.light.is_none() && hw.touchpad.is_none() { c.note("Контролер Legion Go S не відповідає, тож його налаштувань тут немає.", false); }
 }
 
+fn end(c: &mut Column, v: &View) {
+    let hw = v.hw;
+    for (e, text, sure) in [(End::Sleep, "Сон", ""), (End::Lock, "Заблокувати екран", ""),
+        (End::Restart, "Перезавантажити", "Точно перезавантажити?"), (End::Off, "Вимкнути", "Точно вимкнути?")] {
+        let asked = v.asked == Some(e);
+        c.full(58.0, Body::Button { text: if asked { sure } else { text }.into(), on: asked, act: Act::End(e) });
+    }
+    c.note("Перезавантаження й вимкнення треба підтвердити другим дотиком.", false);
+    let Some(b) = hw.battery else { return };
+    c.heading("Батарея");
+    c.note(&match hw.left {
+        _ if hw.ac => format!("{b}%, працює від мережі"),
+        Some(m) => format!("{b}%, вистачить приблизно на {} год {} хв", m / 60, m % 60),
+        None => format!("{b}%"),
+    }, false);
+    if let Some(on) = hw.charge_limit {
+        c.toggle("Заряджати лише до 80%", on, Act::Do(Cmd::ChargeLimit(!on)));
+        c.note("Батарея довше служитиме, якщо приставка часто стоїть на зарядці.", false);
+    } else if hw.legion && !hw.admin {
+        c.note("Обмежити заряд до 80% можна лише з правами адміністратора.", false);
+        c.button("Перезапустити GoPad з правами", Act::Elevate);
+    }
+}
+
 /// Гіроскоп належить вибраному пресету.
 fn gyro(c: &mut Column, v: &View) {
     let g = v.gyro;
@@ -423,7 +464,7 @@ pub fn curve_at(i: &Item, x: f32, y: f32) -> (usize, u8) {
 /// Приклад стану: для перевірки вигляду без приставки.
 #[cfg(any(test, debug_assertions))]
 pub fn demo() -> Hw {
-    Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80),
+    Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80), left: Some(130), charge_limit: Some(true),
         mode: Some(CUSTOM), watts: Some([15, 30, 40]), temp: Some(67), fan_rpm: Some(3200), rsr: Some(false), brightness: Some(80), volume: Some(60), muted: false,
         bluetooth: Some(true), wifi: Some(true), sizes: vec![(1280, 800), (1600, 1000), (1920, 1200)], size: (1920, 1200),
         rates: vec![60, 120], rate: 120, light: Some(0), touchpad: Some(true), touch_vibration: Some(false), sleep: Some(5), error: None }
@@ -437,7 +478,7 @@ mod tests {
 
     fn view<'a>(hw: &'a Hw, p: &'a Power) -> View<'a> {
         View { hw, power: p, presets: vec!["Геймпад", "Стіл"], active: 0, enabled: true, legion_space: true,
-            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO }
+            monitor: 3, vibration: 3, virtual_on: true, gyro: &GYRO, asked: None }
     }
 
     #[test]
@@ -502,6 +543,16 @@ mod tests {
         assert_eq!(monitor(1, &demo(), f), [("FPS", "60".to_string())]);
         assert_eq!(monitor(3, &demo(), f).len(), 9);
         assert_eq!(monitor(3, &Hw::default(), None), [("FPS", "–".to_string())]);
+    }
+
+    #[test]
+    fn restart_asks_first_and_time_left_only_on_battery() {
+        let p = Power::default();
+        let texts = |hw: &Hw, asked| build(Tab::End, &View { asked, ..view(hw, &p) }).0.into_iter()
+            .filter_map(|i| match i.body { Body::Button { text, .. } | Body::Note(text, _) => Some(text), _ => None }).collect::<Vec<_>>().join("|");
+        assert!(End::Off.risky() && End::Restart.risky() && !End::Sleep.risky() && !End::Lock.risky());
+        assert!(texts(&demo(), Some(End::Off)).contains("Точно вимкнути?") && !texts(&demo(), None).contains("Точно"));
+        assert!(!texts(&demo(), None).contains("2 год") && texts(&Hw { ac: false, ..demo() }, None).contains("2 год 10 хв"));
     }
 
     #[test]

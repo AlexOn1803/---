@@ -1,8 +1,10 @@
 //! Вікно правого меню.
 use super::draw::{self, Align, Canvas, Font, ACCENT, BACK, CARD, MUTED, ON_ACCENT, TEXT};
 use super::{hardware, keyboard, monitor, *};
-use crate::panel::{self, Act, Body, Cmd, Hw, Item, Slide, Tab, Tile, View, FAN_FLOOR, HEAD, HEIGHT, RAIL, TABS, WIDTH};
+use crate::panel::{self, Act, Body, Cmd, End, Hw, Item, Slide, Tab, Tile, View, FAN_FLOOR, HEAD, HEIGHT, RAIL, TABS, WIDTH};
 use std::cell::RefCell;
+use windows_sys::Win32::System::Power::{GetPwrCapabilities, SetSuspendState, SYSTEM_POWER_CAPABILITIES};
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 const CLASS: &str = "GoPadPanel";
@@ -32,6 +34,14 @@ struct Panel {
     ticks: u32,
     /// Коли востаннє торкалися самого меню.
     own: Option<Instant>,
+    /// Що просили зробити першим дотиком.
+    asked: Option<(End, Instant)>,
+}
+
+const ASK: Duration = Duration::from_secs(4);
+
+impl Panel {
+    fn asked(&self) -> Option<End> { self.asked.filter(|a| a.1.elapsed() < ASK).map(|a| a.0) }
 }
 
 thread_local!(static PANEL: RefCell<Panel> = RefCell::new(Panel::default()));
@@ -51,6 +61,7 @@ unsafe fn show(h: HWND) {
     hardware::show(true);
     with(|p| {
         p.scroll = 0.0;
+        p.asked = None;
         p.touch = None;
         p.outside = true;
         #[cfg(debug_assertions)]
@@ -91,7 +102,7 @@ fn layout(p: &Panel) -> (Vec<Item>, f32) {
         hw.watts = Some(power.watts);
     }
     let v = View { hw: &hw, power: &power, presets: c.presets.iter().map(|p| p.name.as_str()).collect(), active: c.active,
-        monitor: c.monitor, vibration: c.vibration, virtual_on, gyro: &c.presets[c.active].gyro,
+        monitor: c.monitor, vibration: c.vibration, virtual_on, gyro: &c.presets[c.active].gyro, asked: p.asked(),
         enabled: c.enabled, legion_space: legion_running && !c.block_legion_space };
     let (mut items, height) = panel::build(p.tab, &v);
     for i in &mut items {
@@ -145,7 +156,42 @@ unsafe fn act(h: HWND, a: Act) {
         Act::Elevate => { hide(h); std::thread::spawn(restart_as_admin); }
         Act::BlockLegion => { hide(h); std::thread::spawn(|| if let Err(e) = crate::runtime::block_legion_space(true) { toast("Не вийшло", &e); }); }
         Act::Tile(t) => tile(h, t),
+        Act::End(e) => {
+            if e.risky() && with(|p| p.asked()).flatten() != Some(e) {
+                with(|p| p.asked = Some((e, Instant::now())));
+                return;
+            }
+            hide(h);
+            std::thread::spawn(move || finish(e));
+        }
     }
+}
+
+fn finish(e: End) {
+    // Щоб палець, який щойно піднявся, не розбудив приставку знову.
+    std::thread::sleep(Duration::from_millis(700));
+    let done = match e {
+        End::Sleep => unsafe { sleep() },
+        End::Lock => unsafe { LockWorkStation() != 0 },
+        End::Restart => shutdown("/r"),
+        End::Off => shutdown("/s"),
+    };
+    if !done { toast("Не вийшло", "Windows відмовила"); }
+}
+
+/// Без примусу: програма з незбереженим документом устигне перепитати.
+fn shutdown(how: &str) -> bool {
+    Command::new("shutdown.exe").args([how, "/t", "0"]).creation_flags(CREATE_NO_WINDOW).status().is_ok_and(|s| s.success())
+}
+
+unsafe fn sleep() -> bool {
+    let mut c: SYSTEM_POWER_CAPABILITIES = std::mem::zeroed();
+    GetPwrCapabilities(&mut c);
+    if c.AoAc != 0 {
+        // Сучасний режим очікування: Windows засинає, коли гасне екран.
+        return PostMessageW(tray_window(), WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2) != 0;
+    }
+    SetSuspendState(0, 0, 0) != 0
 }
 
 unsafe fn tile(h: HWND, t: Tile) {

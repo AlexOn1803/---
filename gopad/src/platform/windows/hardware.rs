@@ -170,6 +170,7 @@ impl Device {
             Cmd::Light(n) => self.pad_set(&[0x04, 0x06, 1]).and_then(|_| self.pad_set(&[0x10, 0x02, *n])),
             Cmd::Touchpad(on) => self.pad_set(&[0x04, 0x08, *on as u8]),
             Cmd::TouchVibration(on) => { self.vibration = Some(*on); self.pad_set(&[0x08, 0x03, *on as u8]) }
+            Cmd::ChargeLimit(on) => self.wmi().and_then(|w| w.set_feature(CHARGE_LIMIT, *on as u32)),
             Cmd::Rsr(on) => self.rsr.as_ref().ok_or("Super Resolution недоступна".into()).and_then(|r| r.set(*on)),
             Cmd::Sleep(min) => self.pad_set(&[0x04, 0x04, *min]),
         };
@@ -180,6 +181,7 @@ impl Device {
     fn read(&mut self) -> Hw {
         let mut h = Hw { ready: true, legion: is_legion_go_s(), admin: is_admin(), error: self.error.clone(), ..Default::default() };
         self.load(&mut h);
+        if h.legion && h.admin { h.charge_limit = self.wmi().ok().and_then(|w| w.feature(CHARGE_LIMIT).ok()).map(|v| v == 1); }
         h.rsr = self.rsr.as_ref().and_then(|r| r.enabled());
         h.brightness = self.wmi().ok().and_then(|w| w.property("WmiMonitorBrightness", "CurrentBrightness")).map(|v| v.min(100) as u8);
         if let Some(a) = &self.volume {
@@ -214,6 +216,7 @@ impl Device {
         unsafe { GetSystemPowerStatus(&mut p) };
         h.ac = p.ACLineStatus != 0;
         h.battery = (p.BatteryLifePercent <= 100).then_some(p.BatteryLifePercent);
+        h.left = (!h.ac && p.BatteryLifeTime != u32::MAX).then_some(p.BatteryLifeTime / 60);
 
         let now = cpu_times();
         if let (Some(a), Some(b)) = (self.cpu, now) {
@@ -316,6 +319,8 @@ impl Device {
 }
 
 const FULL_FAN: u32 = 0x0402_0000;
+/// 1 – беречи батарею й зупинятися на 80 %.
+const CHARGE_LIMIT: u32 = 0x0301_0001;
 const FAN_RPM: u32 = 0x0403_0001;
 const CPU_TEMP: u32 = 0x0504_0000;
 /// SPL, SPPT, FPPT.
