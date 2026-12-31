@@ -1,3 +1,5 @@
+mod keyboard;
+
 use super::{Diag, Drivers, Foreground};
 use crate::engine::{Input, Output};
 use crate::keys::Key;
@@ -300,7 +302,7 @@ fn hidhide(args: &[&str]) -> Result<(), String> {
     Err(format!("HidHide: {}", String::from_utf8_lossy(&out.stderr).trim()))
 }
 
-fn hidden_list() -> PathBuf { Config::path().with_file_name("hidden.json") }
+fn hidden_list() -> PathBuf { Config::dir().join("hidden.json") }
 
 /// Ідентифікатори ігрової частини контролера. Сенсорну панель, клавіатуру й службовий
 /// канал не чіпаємо: вони потрібні системі та нам.
@@ -429,12 +431,8 @@ pub fn pick_file() -> Option<String> {
         .add_filter("Усі файли", &["*"]).pick_file().map(|p| p.to_string_lossy().into_owned())
 }
 
-pub fn on_screen_keyboard() {
-    let keys: Vec<_> = ["Win", "Ctrl", "O"].iter().filter_map(|k| crate::keys::find(k)).collect();
-    let ev: Vec<_> = keys.iter().map(|k| key_input(k, true))
-        .chain(keys.iter().rev().map(|k| key_input(k, false))).collect();
-    unsafe { SendInput(ev.len() as u32, ev.as_ptr(), size_of::<INPUT>() as i32) };
-}
+pub fn toggle_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 0, 0) }; }
+pub fn show_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 1, 0) }; }
 
 pub fn is_admin() -> bool { unsafe { IsUserAnAdmin() != 0 } }
 
@@ -451,6 +449,9 @@ fn reg(args: &[&str]) -> bool {
 }
 
 pub fn autostart() -> bool { reg(&["query", RUN_KEY, "/v", "GoPad"]) }
+
+/// Файл кожної версії має свою назву, тож автозапуск переводимо на ту, яку відкрили останньою.
+pub fn refresh_autostart() { std::thread::spawn(|| if autostart() { let _ = set_autostart(true); }); }
 
 pub fn set_autostart(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -560,6 +561,7 @@ const TRAY_CLASS: &str = "GoPadTray";
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_TOAST: u32 = WM_APP + 3;
+const WM_KEYBOARD: u32 = WM_APP + 4;
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
 fn main_window() -> HWND { unsafe { FindWindowW(std::ptr::null(), wide(crate::TITLE).as_ptr()) } }
@@ -630,7 +632,7 @@ unsafe fn add_tray(hwnd: HWND) {
     d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
     d.hIcon = LoadIconW(GetModuleHandleW(std::ptr::null()), 1 as _);
-    let tip = wide("GoPad");
+    let tip = wide(concat!("GoPad ", env!("CARGO_PKG_VERSION")));
     d.szTip[..tip.len()].copy_from_slice(&tip);
     Shell_NotifyIconW(NIM_ADD, &d);
 }
@@ -641,17 +643,19 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     match msg {
         WM_SHOW => show_window(),
         WM_TOAST => show_toast(),
+        WM_KEYBOARD => keyboard::toggle(w == 1),
         WM_TRAY if l as u32 == WM_LBUTTONUP => show_window(),
         WM_TRAY if l as u32 == WM_RBUTTONUP => {
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, 1, wide("Відкрити").as_ptr());
+            AppendMenuW(menu, MF_STRING, 3, wide("Клавіатура").as_ptr());
             AppendMenuW(menu, MF_STRING, 2, wide("Вийти").as_ptr());
             let mut p = POINT { x: 0, y: 0 };
             GetCursorPos(&mut p);
             SetForegroundWindow(h);
             let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, h, std::ptr::null());
             DestroyMenu(menu);
-            match cmd { 1 => show_window(), 2 => quit(), _ => {} }
+            match cmd { 1 => show_window(), 2 => quit(), 3 => keyboard::toggle(false), _ => {} }
         }
         // Вихід із системи: повертаємо геймпад, доки є час.
         WM_ENDSESSION if w != 0 => quit(),
@@ -765,6 +769,7 @@ pub fn start_tray() {
             std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         add_tray(h);
         create_toast(inst);
+        keyboard::create(inst);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&m);

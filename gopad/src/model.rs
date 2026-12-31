@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(u8)]
@@ -76,6 +76,8 @@ pub enum Action {
     Preset(String),
     NextPreset,
     ShowApp,
+    /// Показати або сховати екранну клавіатуру.
+    Keyboard,
 }
 
 impl Action {
@@ -99,12 +101,13 @@ impl Action {
             Action::Preset(p) => format!("Пресет «{p}»"),
             Action::NextPreset => "Наступний пресет".into(),
             Action::ShowApp => "Відкрити GoPad".into(),
+            Action::Keyboard => "Екранна клавіатура".into(),
         }
     }
 
     /// Разова дія: спрацьовує один раз, а не тримається разом із кнопкою.
     pub fn is_one_shot(&self) -> bool {
-        matches!(self, Action::Run { .. } | Action::Preset(_) | Action::NextPreset | Action::ShowApp)
+        matches!(self, Action::Run { .. } | Action::Preset(_) | Action::NextPreset | Action::ShowApp | Action::Keyboard)
     }
 }
 
@@ -196,7 +199,12 @@ pub struct Config {
     pub version: u32,
 }
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
+
+/// Кожна версія налаштувань має свій файл, тож стару програму можна запустити знову.
+fn file_name(version: u32) -> String {
+    if version < 2 { "config.json".into() } else { format!("config-{version}.json") }
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -209,27 +217,35 @@ impl Default for Config {
 }
 
 impl Config {
-    pub fn path() -> PathBuf {
+    pub fn dir() -> PathBuf {
         let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
             .map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        base.join("GoPad").join("config.json")
+        base.join("GoPad")
     }
 
+    /// Бере найновіший зрозумілий файл; старіші лишаються для старих версій програми.
     pub fn load() -> Config {
-        let path = Self::path();
-        let Ok(text) = std::fs::read_to_string(&path) else { return Config::default() };
-        match serde_json::from_str::<Config>(&text) {
-            Ok(mut c) => {
-                c.repair();
-                if c.migrate() { let _ = c.save(); }
-                c
-            }
-            Err(_) => {
+        let c = Self::load_from(&Self::dir());
+        if !Self::dir().join(file_name(VERSION)).exists() { let _ = c.save(); }
+        c
+    }
+
+    fn load_from(dir: &Path) -> Config {
+        for v in (0..=VERSION).rev() {
+            let path = dir.join(file_name(v));
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            match serde_json::from_str::<Config>(&text) {
+                Ok(mut c) => {
+                    c.repair();
+                    c.migrate();
+                    return c;
+                }
                 // Не затираємо зіпсований файл: у ньому можуть бути пресети користувача.
-                let _ = std::fs::rename(&path, path.with_extension("broken.json"));
-                Config::default()
+                Err(_) if v == VERSION => { let _ = std::fs::rename(&path, path.with_extension("broken.json")); }
+                Err(_) => {}
             }
         }
+        Config::default()
     }
 
     pub fn repair(&mut self) {
@@ -238,10 +254,13 @@ impl Config {
         self.zoom = if self.zoom.is_finite() { self.zoom.clamp(0.7, 1.8) } else { 1.0 };
     }
 
-    /// Версія 1: GoPad відкриває View, а не Legion L. Власні призначення людини не чіпаємо.
+    /// Версія 1: GoPad відкриває View, а не Legion L. Версія 2: Legion R – клавіатура GoPad замість
+    /// клавіатури Windows. Власні призначення людини не чіпаємо.
     fn migrate(&mut self) -> bool {
         if self.version >= VERSION { return false; }
         for p in &mut self.presets {
+            if *p.action(Btn::LegionR) == Action::keys(&["Win", "Ctrl", "O"]) { p.map.insert(Btn::LegionR, Action::Keyboard); }
+            if self.version >= 1 { continue; }
             if *p.action(Btn::LegionL) == Action::ShowApp { p.map.insert(Btn::LegionL, Action::Off); }
             let old = [Action::Default, Action::keys(&["Alt", "Tab"]), Action::keys(&["Tab"])];
             if old.contains(p.action(Btn::View)) { p.map.insert(Btn::View, Action::ShowApp); }
@@ -251,7 +270,7 @@ impl Config {
     }
 
     pub fn save(&self) -> std::io::Result<()> {
-        let path = Self::path();
+        let path = Self::dir().join(file_name(VERSION));
         std::fs::create_dir_all(path.parent().unwrap())?;
         // Через тимчасовий файл, щоб вимкнення живлення не зіпсувало пресети.
         let tmp = path.with_extension("tmp");
@@ -283,7 +302,7 @@ pub fn common(name: &str) -> Preset {
     let mut p = Preset { name: name.into(), ..Default::default() };
     p.map.insert(Btn::View, Action::ShowApp);
     p.map.insert(Btn::LegionL, Action::Off);
-    p.map.insert(Btn::LegionR, Action::keys(&["Win", "Ctrl", "O"])); // екранна клавіатура Windows
+    p.map.insert(Btn::LegionR, Action::Keyboard);
     p.combos = vec![
         Combo { buttons: vec![Btn::LegionL, Btn::X], action: Action::keys(&["Win", "PrtSc"]) },
         Combo { buttons: vec![Btn::LegionL, Btn::Y], action: Action::keys(&["Ctrl", "Shift", "Esc"]) },
@@ -366,6 +385,35 @@ mod tests {
         for p in default_presets() {
             assert_eq!((p.action(Btn::View), p.action(Btn::LegionL)), (&Action::ShowApp, &Action::Off));
         }
+    }
+
+    #[test]
+    fn version_1_gets_keyboard_but_view_stays_as_set() {
+        let mut c: Config = serde_json::from_str(r#"{"version":1,"presets":[
+            {"name":"a","map":{"LegionR":{"Keys":["Win","Ctrl","O"]}}},
+            {"name":"b","map":{"LegionR":"Off","View":{"Keys":["Tab"]}}}]}"#).unwrap();
+        assert!(c.migrate());
+        assert_eq!(*c.presets[0].action(Btn::LegionR), Action::Keyboard);
+        assert_eq!(*c.presets[0].action(Btn::View), Action::Default);
+        assert_eq!(*c.presets[1].action(Btn::LegionR), Action::Off);
+        assert_eq!(*c.presets[1].action(Btn::View), Action::keys(&["Tab"]));
+    }
+
+    #[test]
+    fn old_and_new_programs_keep_separate_files() {
+        let dir = std::env::temp_dir().join(format!("gopad-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = r#"{"version":1,"presets":[{"name":"Мій"}]}"#;
+        std::fs::write(dir.join("config.json"), old).unwrap();
+        assert_eq!(Config::load_from(&dir).presets[0].name, "Мій");
+        std::fs::write(dir.join("config-2.json"), r#"{"version":2,"presets":[{"name":"Новий"}]}"#).unwrap();
+        assert_eq!(Config::load_from(&dir).presets[0].name, "Новий");
+        // Зіпсований новий файл: беремо старий, а зіпсований зберігаємо.
+        std::fs::write(dir.join("config-2.json"), "{").unwrap();
+        assert_eq!(Config::load_from(&dir).presets[0].name, "Мій");
+        assert!(dir.join("config-2.broken.json").exists());
+        assert_eq!(std::fs::read_to_string(dir.join("config.json")).unwrap(), old);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

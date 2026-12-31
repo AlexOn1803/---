@@ -29,9 +29,11 @@ pub fn run(_: &str, _: &str) -> Result<(), String> { Ok(()) }
 pub fn drivers() -> Drivers { Drivers::default() }
 pub fn autostart() -> bool { false }
 pub fn set_autostart(_: bool) -> Result<(), String> { Ok(()) }
+pub fn refresh_autostart() {}
 pub fn is_admin() -> bool { false }
 pub fn restart_as_admin() {}
-pub fn on_screen_keyboard() {}
+pub fn toggle_keyboard() {}
+pub fn show_keyboard() {}
 pub fn pick_file() -> Option<String> { None }
 pub fn already_running() -> bool { false }
 pub fn start_tray() {}

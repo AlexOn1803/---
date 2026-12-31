@@ -183,7 +183,7 @@ impl App {
         ui.label(RichText::new(state).size(13.5).color(color));
         ui.add_space(6.0);
         heading(ui, "Пресети");
-        let list_h = (ui.available_height() - TOUCH - GAP).max(TOUCH);
+        let list_h = (ui.available_height() - (TOUCH + GAP) * 2.0 - 24.0).max(TOUCH);
         egui::ScrollArea::vertical().id_salt("presets").max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
             for i in 0..c.presets.len() {
                 let on = i == c.active;
@@ -198,6 +198,8 @@ impl App {
             c.active = c.presets.len() - 1;
             self.open_tab(Tab::Preset);
         }
+        if big(ui, vec2(w, TOUCH), "Клавіатура", CARD, TEXT, 16.0).clicked() { platform::toggle_keyboard(); }
+        ui.label(RichText::new(format!("Версія {}", crate::VERSION)).size(13.0).color(MUTED));
     }
 
     fn main(&mut self, ui: &mut Ui, c: &mut Config, live: &Live) {
@@ -525,7 +527,7 @@ impl App {
             }
             Kind::Run => self.run_editor(ui, &mut action),
             Kind::App => ui.horizontal_wrapped(|ui| {
-                for (a, name) in [(Action::ShowApp, "Відкрити GoPad".to_string()), (Action::NextPreset, "Наступний пресет".into())]
+                for (a, name) in [(Action::ShowApp, "Відкрити GoPad".to_string()), (Action::Keyboard, "Екранна клавіатура".into()), (Action::NextPreset, "Наступний пресет".into())]
                     .into_iter().chain(names.iter().map(|n| (Action::Preset(n.clone()), format!("Пресет «{n}»"))))
                 {
                     if choice(ui, vec2(260.0, 54.0), &name, action == a).clicked() { action = a; }
@@ -831,7 +833,7 @@ fn text_field(ui: &mut Ui, s: &mut String, hint: &str) -> bool {
         let r = ui.add(egui::TextEdit::singleline(s).hint_text(hint).margin(vec2(12.0, 12.0)).desired_width(w - 24.0));
         if big(ui, vec2(150.0, TOUCH), "Клавіатура", RAISED, TEXT, 15.0).clicked() {
             r.request_focus();
-            platform::on_screen_keyboard();
+            platform::show_keyboard();
         }
         r.changed()
     }).inner

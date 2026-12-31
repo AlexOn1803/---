@@ -242,6 +242,7 @@ fn handle(s: &Shared, e: Event, error: &mut Option<String>) {
     match e {
         Event::Run { path, args } => *error = platform::run(&path, &args).err(),
         Event::ShowApp => platform::show_window(),
+        Event::Keyboard => platform::toggle_keyboard(),
         Event::NextPreset => {
             let mut c = s.config.lock().unwrap();
             c.active = (c.active + 1) % c.presets.len();

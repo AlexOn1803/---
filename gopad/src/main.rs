@@ -3,6 +3,7 @@
 mod engine;
 mod keys;
 mod model;
+mod osk;
 mod platform;
 mod raw;
 mod runtime;
@@ -11,6 +12,7 @@ mod ui;
 use eframe::egui;
 
 pub const TITLE: &str = "GoPad";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> eframe::Result {
     if platform::elevated_task() { return Ok(()); }
@@ -21,6 +23,7 @@ fn main() -> eframe::Result {
         default_hook(info);
     }));
     platform::start_tray();
+    platform::refresh_autostart();
     let shared = runtime::start(model::Config::load());
     let hidden = std::env::args().any(|a| a == "--hidden");
     let options = eframe::NativeOptions {
