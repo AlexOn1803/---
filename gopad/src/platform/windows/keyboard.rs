@@ -281,14 +281,16 @@ unsafe fn paint(dc: HDC, b: &Board) {
                 let (base, upper, third) = (get(false, false, false), get(true, false, false), get(false, false, true));
                 let letter = base.to_uppercase() == upper && base != upper;
                 let quiet = if fill == TOUCHED { ink } else { MUTED };
+                // Синім – усе, що змінилося через Shift або AltGr, як і з Fn.
+                let changed = if fill == TOUCHED { ink } else { HINT };
                 if altgr && !third.is_empty() {
-                    put(get(shift, b.caps, true), mx, my, big, ink);
+                    put(get(shift, b.caps, true), mx, my, big, changed);
                 } else if letter {
                     put(get(shift, b.caps, false), mx, my, big, ink);
                 } else {
                     // Як на справжній клавіші: символ із Shift – зверху, менший.
                     let (main, other) = if shift { (upper, base) } else { (base, upper) };
-                    put(main, mx, my + ch * 0.14, big * 0.9, ink);
+                    put(main, mx, my + ch * 0.14, big * 0.9, if shift { changed } else { ink });
                     put(other, mx, my - ch * 0.26, big * 0.58, quiet);
                 }
                 if !altgr && third.chars().all(char::is_alphabetic) {
