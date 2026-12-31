@@ -7,6 +7,8 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 
 const CLASS: &str = "GoPadPanel";
 const TICK: usize = 1;
+/// Повернути меню, сховане на мить для знімка екрана.
+const BACK_AGAIN: usize = 2;
 const MOUSE: u32 = u32::MAX;
 const RAIL_STEP: f32 = 84.0;
 
@@ -28,6 +30,8 @@ struct Panel {
     /// Натиск уже був під час попередньої перевірки.
     outside: bool,
     ticks: u32,
+    /// Коли востаннє торкалися самого меню.
+    own: Option<Instant>,
 }
 
 thread_local!(static PANEL: RefCell<Panel> = RefCell::new(Panel::default()));
@@ -58,6 +62,7 @@ unsafe fn show(h: HWND) {
 
 unsafe fn hide(h: HWND) {
     KillTimer(h, TICK);
+    KillTimer(h, BACK_AGAIN);
     ShowWindow(h, SW_HIDE);
     with(|p| { p.touch = None; p.slide = None; p.curve = None; });
     hardware::show(false);
@@ -114,10 +119,10 @@ fn edit_power(f: impl FnOnce(&mut panel::Power)) {
     hardware::send(Cmd::Power(p));
 }
 
-/// Натискає сполучення, коли меню вже сховалося й попереду знову гра.
+/// Натискає сполучення для гри: меню фокусу не забирає, тож може лишатися відкритим.
 fn keys(names: &'static [&'static str]) {
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(180));
+        std::thread::sleep(Duration::from_millis(if names.contains(&"PrtSc") { 250 } else { 30 }));
         let k: Vec<_> = names.iter().filter_map(|n| crate::keys::find(n)).collect();
         let press = |down: bool, k: &Key| unsafe { SendInput(1, &key_input(k, down), size_of::<INPUT>() as i32) };
         for k in &k { press(true, k); }
@@ -147,14 +152,10 @@ unsafe fn tile(h: HWND, t: Tile) {
     let Some(s) = crate::runtime::shared() else { return };
     let hw = hardware::snapshot();
     match t {
-        // Перемикачі меню не закривають: видно, що змінилося.
-        Tile::Remap => { let mut c = s.config.lock().unwrap(); c.enabled = !c.enabled; return; }
-        Tile::Mute => return hardware::send(Cmd::Mute),
-        Tile::Wifi => { if let Some(on) = hw.wifi { hardware::send(Cmd::Wifi(!on)); } return; }
-        Tile::Bluetooth => { if let Some(on) = hw.bluetooth { hardware::send(Cmd::Bluetooth(!on)); } return; }
-        _ => hide(h),
-    }
-    match t {
+        Tile::Remap => { let mut c = s.config.lock().unwrap(); c.enabled = !c.enabled; }
+        Tile::Mute => hardware::send(Cmd::Mute),
+        Tile::Wifi => if let Some(on) = hw.wifi { hardware::send(Cmd::Wifi(!on)); },
+        Tile::Bluetooth => if let Some(on) = hw.bluetooth { hardware::send(Cmd::Bluetooth(!on)); },
         // Справжня кнопка Xbox є лише у віртуального геймпада; без нього відкриваємо Game Bar.
         Tile::Xbox if s.live.lock().unwrap().virtual_on => s.guide.store(true, Ordering::SeqCst),
         Tile::Xbox => keys(&["Win", "G"]),
@@ -163,12 +164,15 @@ unsafe fn tile(h: HWND, t: Tile) {
         Tile::CloseApp => keys(&["Alt", "F4"]),
         Tile::Tasks => keys(&["Ctrl", "Shift", "Esc"]),
         Tile::Files => keys(&["Win", "E"]),
-        Tile::Keyboard => show_keyboard(),
-        Tile::Shot => keys(&["Win", "PrtSc"]),
+        Tile::Keyboard => toggle_keyboard(),
+        Tile::Shot => {
+            ShowWindow(h, SW_HIDE);
+            SetTimer(h, BACK_AGAIN, 1200, None);
+            keys(&["Win", "PrtSc"]);
+        }
         Tile::Esc => keys(&["Esc"]),
         Tile::Switch => keys(&["Alt", "Tab"]),
         Tile::Full => keys(&["Alt", "Enter"]),
-        _ => {}
     }
 }
 
@@ -247,6 +251,7 @@ unsafe fn moved(h: HWND, id: u32, x: i32, y: i32, view: f32) {
 unsafe fn up(h: HWND, id: u32) {
     let todo = with(|p| {
         let t = p.touch.take_if(|t| t.id == id)?;
+        p.own = Some(Instant::now());
         let (items, _) = layout(p);
         match t.grab {
             Grab::Slide(_) => { if let Some((id, v)) = p.slide { slide(p, id, v, true); } None }
@@ -289,7 +294,9 @@ unsafe fn tick(h: HWND) {
         IsWindowVisible(w) != 0 && GetWindowRect(w, &mut r) != 0 && c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.bottom
     };
     let (new, redraw) = with(|p| {
-        let new = pressed && !p.outside && p.touch.is_none();
+        // Дотик до меню Windows може згодом повторити як клацання там, де лишився курсор миші.
+        let own = p.own.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
+        let new = pressed && !p.outside && p.touch.is_none() && !own;
         p.outside = pressed;
         p.ticks += 1;
         (new, p.ticks % 8 == 0)
@@ -318,6 +325,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             with(|p| { let (_, height) = layout(p); p.scroll = (p.scroll - step).clamp(0.0, max_scroll(p, height, v)); });
             InvalidateRect(h, std::ptr::null(), 0);
         }
+        WM_TIMER if w == BACK_AGAIN => { KillTimer(h, BACK_AGAIN); place(h); }
         WM_TIMER => tick(h),
         WM_DISPLAYCHANGE if IsWindowVisible(h) != 0 => place(h),
         WM_ERASEBKGND => return 1,
