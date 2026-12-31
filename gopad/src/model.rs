@@ -163,6 +163,31 @@ impl Combo {
     }
 }
 
+/// Збіг двох комбінацій із різними діями.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Clash {
+    mask: u32,
+    /// Ті самі кнопки; інакше одна комбінація – частина іншої.
+    pub same: bool,
+    pub buttons: String,
+    pub action: Action,
+    /// Порожньо – комбінація спільна.
+    pub presets: Vec<String>,
+}
+
+impl Clash {
+    pub fn text(&self) -> String {
+        let place = match &self.presets[..] {
+            [] => "спільна".to_string(),
+            [one] => format!("пресет «{one}»"),
+            many => format!("пресети «{}»", many.join("», «")),
+        };
+        let action = self.action.label();
+        if self.same { format!("Увага: ці кнопки вже виконують «{action}» ({place}). Спрацюють обидві дії") }
+        else { format!("Увага: перетинається з {} – «{action}» ({place}). Можуть спрацювати обидві дії", self.buttons) }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum GyroMode { #[default] Off, Mouse, Stick }
 
@@ -200,7 +225,6 @@ impl Preset {
         self.map.get(&b).unwrap_or(&Action::Default)
     }
 
-    /// Чи потрібен віртуальний геймпад, щоб пресет працював повністю.
     /// Прибирає стрілки з хрестовини: для вікон, які й самі її слухають, щоб крок не подвоювався.
     pub fn without_arrows(&mut self) {
         for (b, k) in [(Btn::Up, "Вгору"), (Btn::Down, "Вниз"), (Btn::Left, "Вліво"), (Btn::Right, "Вправо")] {
@@ -208,6 +232,7 @@ impl Preset {
         }
     }
 
+    /// Чи потрібен віртуальний геймпад, щоб пресет працював повністю.
     pub fn needs_pad(&self) -> bool {
         let pad = |a: &Action| matches!(a, Action::Pad(_));
         self.map.iter().any(|(b, a)| pad(a) || (!b.is_extra() && *a != Action::Default))
@@ -222,6 +247,8 @@ impl Preset {
 pub struct Config {
     pub presets: Vec<Preset>,
     pub active: usize,
+    /// Комбінації, що діють у кожному пресеті.
+    pub shared: Vec<Combo>,
     pub enabled: bool,
     pub auto_switch: bool,
     /// Повна заміна геймпада через ViGEmBus і HidHide.
@@ -256,7 +283,7 @@ fn file_name(version: u32) -> String {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            presets: default_presets(), active: 0, enabled: true, auto_switch: true,
+            presets: default_presets(), active: 0, shared: vec![], enabled: true, auto_switch: true,
             virtual_pad: false, hide_pad: true, arrows_once: true, block_legion_space: false, legion_service_start: None,
             power: Default::default(), monitor: 0, vibration: 3, zoom: 1.0, version: VERSION,
         }
@@ -346,6 +373,74 @@ impl Config {
                 if *a == Action::Preset(old.clone()) { *a = Action::Preset(name.into()); }
             }
         }
+        for c in &mut self.shared {
+            if c.action == Action::Preset(old.clone()) { c.action = Action::Preset(name.into()); }
+        }
+    }
+
+    // Номер комбінації наскрізний: спершу власні комбінації активного пресета, далі спільні.
+
+    fn own(&self) -> usize { self.presets[self.active].combos.len() }
+
+    pub fn combo_count(&self) -> usize { self.own() + self.shared.len() }
+
+    pub fn is_shared(&self, i: usize) -> bool { i >= self.own() }
+
+    pub fn combo(&self, i: usize) -> Option<&Combo> {
+        self.presets[self.active].combos.iter().chain(&self.shared).nth(i)
+    }
+
+    pub fn combo_mut(&mut self, i: usize) -> Option<&mut Combo> {
+        self.presets[self.active].combos.iter_mut().chain(&mut self.shared).nth(i)
+    }
+
+    pub fn remove_combo(&mut self, i: usize) -> Combo {
+        let own = self.own();
+        if i < own { self.presets[self.active].combos.remove(i) } else { self.shared.remove(i - own) }
+    }
+
+    /// Робить комбінацію спільною або повертає в активний пресет. Віддає її новий номер.
+    pub fn toggle_shared(&mut self, i: usize) -> usize {
+        let was = self.is_shared(i);
+        let c = self.remove_combo(i);
+        if was {
+            self.presets[self.active].combos.push(c);
+            self.own() - 1
+        } else {
+            self.shared.push(c);
+            self.combo_count() - 1
+        }
+    }
+
+    /// Активний пресет разом зі спільними комбінаціями. Однакові діють один раз.
+    pub fn current(&self) -> Preset {
+        let mut p = self.presets[self.active].clone();
+        for c in &self.shared {
+            if !p.combos.iter().any(|o| o.mask() == c.mask() && o.action == c.action) { p.combos.push(c.clone()); }
+        }
+        p
+    }
+
+    /// Комбінації, які можуть спрацювати разом із цією та зробити щось інше.
+    /// Спільну порівнюємо з усіма пресетами, власну – зі своїм і спільними.
+    pub fn clashes(&self, i: usize) -> Vec<Clash> {
+        let Some(me) = self.combo(i) else { return vec![] };
+        let (m, shared) = (me.mask(), self.is_shared(i));
+        let mut out: Vec<Clash> = vec![];
+        if m.count_ones() < 2 { return out; }
+        let presets = self.presets.iter().enumerate().filter(|(n, _)| shared || *n == self.active)
+            .flat_map(|(_, p)| p.combos.iter().map(move |c| (c, Some(&p.name))));
+        for (c, place) in presets.chain(self.shared.iter().map(|c| (c, None))) {
+            let o = c.mask();
+            let overlap = o.count_ones() >= 2 && (o & m == m || o & m == o);
+            if std::ptr::eq(c, me) || !overlap || c.action == me.action { continue; }
+            match out.iter_mut().find(|x| x.mask == o && x.action == c.action) {
+                Some(x) => x.presets.extend(place.cloned()),
+                None => out.push(Clash { mask: o, same: o == m, buttons: c.buttons_label(), action: c.action.clone(),
+                    presets: place.cloned().into_iter().collect() }),
+            }
+        }
+        out
     }
 }
 
@@ -398,6 +493,41 @@ pub fn default_presets() -> Vec<Preset> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_combos_work_everywhere_and_report_clashes() {
+        let mut c = Config::default();
+        let own = c.combo_count();
+        assert!((0..own).all(|i| c.clashes(i).is_empty() && !c.is_shared(i)));
+
+        // Однакова в усіх пресетах: діє один раз і без попередження.
+        let i = c.toggle_shared(2);
+        assert_eq!((i, c.is_shared(i), c.combo_count()), (own - 1, true, own));
+        assert!(c.clashes(i).is_empty());
+        for a in 0..c.presets.len() {
+            c.active = a;
+            assert_eq!(c.current().combos.iter().filter(|x| x.action == Action::NextPreset).count(), 1);
+        }
+
+        // Інша дія на тих самих кнопках: заважає двом пресетам, де лишилася стара.
+        c.active = 0;
+        let i = c.combo_count() - 1;
+        c.combo_mut(i).unwrap().action = Action::Panel;
+        let v = c.clashes(i);
+        assert_eq!((v.len(), v[0].same, v[0].presets.len()), (1, true, 2));
+        c.active = 1;
+        let v = c.clashes(2);
+        assert_eq!((v.len(), v[0].same, v[0].presets.len()), (1, true, 0));
+
+        // Довша комбінація містить коротшу.
+        c.active = 0;
+        c.presets[0].combos.push(Combo { buttons: vec![Btn::LegionL, Btn::RB, Btn::A], action: Action::Keyboard });
+        let v = c.clashes(2);
+        assert_eq!((v.len(), v[0].same, v[0].action.clone()), (1, false, Action::Panel));
+
+        let i = c.toggle_shared(c.combo_count() - 1);
+        assert!(!c.is_shared(i) && c.shared.is_empty());
+    }
 
     #[test]
     fn only_plain_dpad_arrows_are_left_to_windows() {

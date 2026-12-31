@@ -196,7 +196,7 @@ fn work(s: Arc<Shared>) {
                 active.1.clone_from(name);
             }
             active.0 = c.active;
-            (c.enabled, c.presets[c.active].clone(), (c.virtual_pad && c.enabled).then_some(c.hide_pad), c.arrows_once)
+            (c.enabled, c.current(), (c.virtual_pad && c.enabled).then_some(c.hide_pad), c.arrows_once)
         };
         if want != virtual_wanted {
             virtual_wanted = want;

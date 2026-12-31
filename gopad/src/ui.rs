@@ -77,6 +77,13 @@ impl App {
             "sticks" => self.tab = Tab::Sticks,
             "preset" => self.open_tab(Tab::Preset),
             "settings" => self.tab = Tab::Settings,
+            "clash" => {
+                self.tab = Tab::Combos;
+                let mut c = self.shared.config.lock().unwrap();
+                let i = c.toggle_shared(2);
+                c.combo_mut(i).unwrap().action = Action::Panel;
+                c.presets[0].combos.push(Combo { buttons: vec![Btn::LegionL, Btn::RB, Btn::A], action: Action::Keyboard });
+            }
             "combo" => self.page = Page::Combo(0),
             "keys" => { self.page = Page::Action(Target::Button(Btn::LegionR)); self.kind = Kind::Keys }
             "run" => { self.page = Page::Action(Target::Button(Btn::Y1)); self.kind = Kind::Run }
@@ -273,17 +280,23 @@ impl App {
         ui.label(RichText::new("Кілька кнопок разом виконують окрему дію. Самі кнопки в цей час мовчать. \
             Гра бачитиме їх, лише якщо повну заміну вимкнено.").size(14.0).color(MUTED));
         let w = ui.available_width() - 6.0;
-        let list = &mut c.presets[c.active].combos;
-        let mut remove = None;
-        for (i, combo) in list.iter().enumerate() {
+        let own = c.presets[c.active].combos.len();
+        let (mut remove, mut flip) = (None, None);
+        let side = TOUCH * 2.0;
+        for i in 0..c.combo_count() {
+            if i == own { ui.add_space(6.0); heading(ui, "Спільні для всіх пресетів"); }
+            let Some(combo) = c.combo(i) else { break };
             ui.horizontal(|ui| {
-                let r = row(ui, w - TOUCH * 2.0 - GAP, 58.0, &combo.buttons_label(), &combo.action.label(), false);
+                let r = row(ui, w - (side + GAP) * 2.0, 58.0, &combo.buttons_label(), &combo.action.label(), false);
                 if r { self.captured = 0; self.page = Page::Combo(i); }
-                if big(ui, vec2(TOUCH * 2.0, 58.0), "Видалити", CARD, BAD, 15.0).clicked() { remove = Some(i); }
+                if choice(ui, vec2(side, 58.0), "Для всіх", i >= own).clicked() { flip = Some(i); }
+                if big(ui, vec2(side, 58.0), "Видалити", CARD, BAD, 15.0).clicked() { remove = Some(i); }
             });
+            clash_note(ui, c, i);
         }
-        if let Some(i) = remove { list.remove(i); }
+        if let Some(i) = remove { c.remove_combo(i); } else if let Some(i) = flip { c.toggle_shared(i); }
         if big(ui, vec2(w, 54.0), "+ Додати комбінацію", ACCENT, ON_ACCENT, 17.0).clicked() {
+            let list = &mut c.presets[c.active].combos;
             list.push(Combo { buttons: vec![], action: Action::Keys(vec![]) });
             self.captured = 0;
             self.page = Page::Combo(list.len() - 1);
@@ -455,8 +468,10 @@ impl App {
     // ---------- комбінація ----------
 
     fn combo_page(&mut self, ui: &mut Ui, c: &mut Config, i: usize, live: &Live) {
-        let active = c.active;
-        let Some(combo) = c.presets[active].combos.get_mut(i) else { self.page = Page::Main; return };
+        let shared = c.is_shared(i);
+        let mut flip = false;
+        let mut snapshot = c.clone();
+        let Some(combo) = c.combo_mut(i) else { self.page = Page::Main; return };
         let mut leave = false;
         ui.horizontal(|ui| {
             leave = big(ui, vec2(130.0, TOUCH), "Готово", ACCENT, ON_ACCENT, 17.0).clicked();
@@ -478,6 +493,8 @@ impl App {
                 }
             });
             if combo.buttons.len() < 2 { ui.label(RichText::new("Потрібно щонайменше дві кнопки").color(ACCENT)); }
+            snapshot.combo_mut(i).unwrap().clone_from(combo);
+            clash_note(ui, &snapshot, i);
             ui.add_space(8.0);
             heading(ui, "2. Що має статися");
             let w = ui.available_width() - 6.0;
@@ -485,10 +502,16 @@ impl App {
                 let a = combo.action.clone();
                 self.edit(Target::Combo(i), &a);
             }
+            ui.add_space(8.0);
+            heading(ui, "3. Де працює");
+            let hint = if shared { "Діє в кожному пресеті" } else { "Зараз діє лише в цьому пресеті" };
+            flip = toggle(ui, w, "Для всіх пресетів", hint, shared);
         });
         if leave {
-            if combo.buttons.is_empty() { c.presets[active].combos.remove(i); }
+            if combo.buttons.is_empty() { c.remove_combo(i); }
             self.page = Page::Main;
+        } else if flip {
+            self.page = Page::Combo(c.toggle_shared(i));
         }
     }
 
@@ -497,10 +520,11 @@ impl App {
     fn action_page(&mut self, ui: &mut Ui, c: &mut Config, target: Target) {
         let names: Vec<String> = c.presets.iter().map(|p| p.name.clone()).collect();
         let virtual_pad = c.virtual_pad;
+        let chosen = if let Target::Combo(i) = target { c.combo(i).cloned() } else { None };
         let p = &mut c.presets[c.active];
         let (title, mut action) = match target {
             Target::Button(b) => (b.label().to_string(), p.action(b).clone()),
-            Target::Combo(i) => match p.combos.get(i) {
+            Target::Combo(_) => match &chosen {
                 Some(x) => (x.buttons_label(), x.action.clone()),
                 None => { self.page = Page::Main; return }
             },
@@ -555,7 +579,7 @@ impl App {
         match target {
             Target::Button(b) if action == Action::Default => { p.map.remove(&b); }
             Target::Button(b) => { p.map.insert(b, action); }
-            Target::Combo(i) => p.combos[i].action = action,
+            Target::Combo(i) => if let Some(x) = c.combo_mut(i) { x.action = action; },
             Target::Dir(true, d) => p.right.dirs[d] = action,
             Target::Dir(false, d) => p.left.dirs[d] = action,
         }
@@ -633,9 +657,14 @@ fn keys_editor(ui: &mut Ui, action: &mut Action) {
     if chosen != before { *action = Action::Keys(chosen); }
 }
 
+/// Попередження, що ті самі кнопки роблять ще щось.
+fn clash_note(ui: &mut Ui, c: &Config, i: usize) {
+    for x in c.clashes(i) { ui.label(RichText::new(x.text()).size(14.0).color(BAD)); }
+}
+
 /// Попередження, коли пресет без драйверів працює не повністю.
 fn pad_warning(ui: &mut Ui, c: &Config, live: &Live) {
-    if live.virtual_on || !c.enabled || !c.presets[c.active].needs_pad() { return; }
+    if live.virtual_on || !c.enabled || !c.current().needs_pad() { return; }
     ui.label(RichText::new("У грі ще діятимуть і звичайні кнопки геймпада. Щоб прибрати їх, увімкніть «Повна заміна» в налаштуваннях.")
         .size(14.0).color(ACCENT));
 }
