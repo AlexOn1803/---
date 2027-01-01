@@ -176,7 +176,7 @@ unsafe fn perform(h: HWND, all: Vec<Do>) {
     for d in all {
         match d {
             Do::Lang => chord(osk::LANG),
-            Do::Emoji => { typing::emoji_opened(); chord(osk::EMOJI) }
+            Do::Emoji => chord(osk::EMOJI),
             Do::App => toggle_window(),
             Do::Dock => { with(|b| b.top = !b.top); place(h); }
             Do::Close => hide(h),

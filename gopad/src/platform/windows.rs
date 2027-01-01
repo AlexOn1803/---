@@ -520,7 +520,7 @@ pub fn is_admin() -> bool { unsafe { IsUserAnAdmin() != 0 } }
 pub fn restart_as_admin() {
     let Ok(exe) = std::env::current_exe() else { return };
     // Новий екземпляр чекає, доки цей закриється.
-    if shell("runas", &exe.to_string_lossy(), "--wait").is_ok() { quit(); }
+    if shell("runas", &exe.to_string_lossy(), "--wait").is_ok() { quit(false); }
 }
 
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -741,12 +741,12 @@ pub fn already_running() -> bool {
     }
 }
 
-fn quit() {
+fn quit(by_hand: bool) {
     if QUITTING.swap(true, Ordering::SeqCst) { return; }
     crate::runtime::shutdown();
     frames::stop();
-    quiet_windows_keyboard(false);
-    typing::unveil();
+    // Клавіатура Windows читає налаштування, коли запускається, тож після вимкнення приставки воно має лишитися.
+    if by_hand { quiet_windows_keyboard(false); }
     restore_pad();
     unsafe {
         let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
@@ -811,10 +811,10 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
             SetForegroundWindow(h);
             let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, p.x, p.y, 0, h, std::ptr::null());
             DestroyMenu(menu);
-            match cmd { 1 => show_window(), 2 => quit(), 3 => keyboard::toggle(false), 4 => panel::toggle(), _ => {} }
+            match cmd { 1 => show_window(), 2 => quit(true), 3 => keyboard::toggle(false), 4 => panel::toggle(), _ => {} }
         }
         // Вихід із системи: повертаємо геймпад, доки є час.
-        WM_ENDSESSION if w != 0 => quit(),
+        WM_ENDSESSION if w != 0 => quit(false),
         m if m == recreated => add_tray(h),
         _ => return DefWindowProcW(h, msg, w, l),
     }

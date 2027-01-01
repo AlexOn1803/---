@@ -172,7 +172,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         crate::runtime::shutdown();
-        platform::quiet_windows_keyboard(false);
         platform::restore_pad();
     }
 }
