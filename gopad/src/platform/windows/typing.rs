@@ -1,7 +1,8 @@
 //! Клавіатура GoPad замість стандартної: стежимо за дотиками й дивимося, чи курсор опинився в полі введення.
 //!
 //! Поле визначає UI Automation. Стандартну клавіатуру Windows вимкнено її ж налаштуванням, а якщо вона
-//! все одно зʼявилася – ховаємо її та відкриваємо свою.
+//! все одно зʼявилася – ховаємо її та відкриваємо свою. Браузери (Chromium, Firefox) показують її самі, не
+//! зважаючи на налаштування, тож на час дотику її вікно стає прозорим: інакше воно встигало б блимнути.
 use super::*;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::core::{Interface, GUID, IUnknown};
@@ -48,6 +49,104 @@ pub fn quiet_windows_keyboard(quiet: bool) {
         }
     }
 }
+
+// ---------- завіса ----------
+
+/// Вікна стандартної клавіатури, які зараз прозорі, з їхнім справжнім стилем; і доки такими лишаються.
+struct Veil { windows: Vec<(usize, isize)>, until: Option<Instant> }
+static VEIL: Mutex<Veil> = Mutex::new(Veil { windows: vec![], until: None });
+/// Емодзі живуть у тому самому вікні: після їхньої кнопки його не ховаємо.
+static EMOJI: Mutex<Option<Instant>> = Mutex::new(None);
+/// Вікно в спокої буває приховане системою. Тоді видиме – це вже щось, що відкрила людина.
+static RESTS_CLOAKED: AtomicBool = AtomicBool::new(false);
+
+pub fn emoji_opened() {
+    *EMOJI.lock().unwrap() = Some(Instant::now());
+    std::thread::spawn(unveil);
+}
+
+unsafe fn input_windows() -> Vec<HWND> {
+    static KNOWN: Mutex<(u32, Vec<usize>)> = Mutex::new((0, vec![]));
+    let mut known = KNOWN.lock().unwrap();
+    let alive = |h: usize, pid: u32| { let mut p = 0; GetWindowThreadProcessId(h as HWND, &mut p); p == pid };
+    if known.1.is_empty() || !known.1.iter().all(|h| alive(*h, known.0)) {
+        *known = (0, vec![]);
+        let mut h = std::ptr::null_mut();
+        // EnumWindows таких вікон не показує.
+        for _ in 0..4000 {
+            h = FindWindowExW(std::ptr::null_mut(), h, wide("Windows.UI.Core.CoreWindow").as_ptr(), std::ptr::null());
+            if h.is_null() { break; }
+            if exe_of(h).as_deref() == Some("textinputhost.exe") {
+                GetWindowThreadProcessId(h, &mut known.0);
+                known.1.push(h as usize);
+            }
+        }
+    }
+    known.1.iter().map(|h| *h as HWND).collect()
+}
+
+unsafe fn cloaked(h: HWND) -> bool {
+    let mut v = 0u32;
+    let r = windows_sys::Win32::Graphics::Dwm::DwmGetWindowAttribute(h, windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as _, &mut v as *mut u32 as _, 4);
+    r == 0 && v != 0
+}
+
+const CLEAR: isize = (WS_EX_LAYERED | WS_EX_TRANSPARENT) as isize;
+
+/// Робить вікна прозорими; дотики крізь них проходять. Чуже вікно може відповідати довго (його програма
+/// спить), тож інші потоки на завісу ніколи не чекають.
+unsafe fn veil(windows: &[HWND], time: Duration) {
+    let Ok(mut v) = VEIL.try_lock() else { return };
+    for h in windows {
+        if v.windows.iter().any(|w| w.0 == *h as usize) { continue; }
+        let old = GetWindowLongPtrW(*h, GWL_EXSTYLE);
+        SetWindowLongPtrW(*h, GWL_EXSTYLE, old | CLEAR);
+        if SetLayeredWindowAttributes(*h, 0, 0, LWA_ALPHA) != 0 { v.windows.push((*h as usize, old)); } else { SetWindowLongPtrW(*h, GWL_EXSTYLE, old); }
+    }
+    let until = Instant::now() + time;
+    if !v.windows.is_empty() { v.until = Some(v.until.map_or(until, |u| u.max(until))); }
+}
+
+/// Повертає вікнам звичайний вигляд.
+pub fn unveil() {
+    let Ok(mut v) = VEIL.try_lock() else { return };
+    v.until = None;
+    for (h, old) in v.windows.drain(..) {
+        unsafe {
+            SetLayeredWindowAttributes(h as HWND, 0, 255, LWA_ALPHA);
+            SetWindowLongPtrW(h as HWND, GWL_EXSTYLE, old);
+        }
+    }
+}
+
+/// Після збою вікно могло лишитися прозорим.
+unsafe fn repair() {
+    for h in input_windows() {
+        let (mut alpha, mut flags) = (255, 0);
+        let style = GetWindowLongPtrW(h, GWL_EXSTYLE);
+        if style & CLEAR == CLEAR && GetLayeredWindowAttributes(h, std::ptr::null_mut(), &mut alpha, &mut flags) != 0 && alpha == 0 {
+            SetLayeredWindowAttributes(h, 0, 255, LWA_ALPHA);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, style & !CLEAR);
+        }
+    }
+}
+
+/// Палець щойно торкнувся екрана: клавіатура Windows може зʼявитися за мить після того, як його заберуть.
+unsafe fn touched(at: (f32, f32)) {
+    if place(at).is_some_and(|p| is_own(WindowFromPoint(p))) { return; }
+    let veiled = || VEIL.try_lock().map_or(true, |v| v.until.is_some());
+    if !veiled() {
+        if !crate::runtime::shared().is_some_and(|s| s.config.lock().unwrap().auto_keyboard) { return; }
+        if EMOJI.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_secs(60)) { return; }
+    }
+    let all = input_windows();
+    let hidden = all.iter().all(|h| cloaked(*h));
+    if hidden { RESTS_CLOAKED.store(true, Ordering::SeqCst); }
+    else if RESTS_CLOAKED.load(Ordering::SeqCst) && !veiled() { return; }
+    veil(&all, VEIL_TIME);
+}
+
+const VEIL_TIME: Duration = Duration::from_millis(2500);
 
 // ---------- дотики ----------
 
@@ -126,6 +225,10 @@ struct Watcher { screens: std::collections::HashMap<usize, Option<Screen>>, touc
 thread_local!(static WATCHER: std::cell::RefCell<Option<Watcher>> = const { std::cell::RefCell::new(None) });
 
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if msg == WM_TIMER {
+        if VEIL.try_lock().is_ok_and(|v| v.until.is_some_and(|u| Instant::now() > u)) { unveil(); }
+        return 0;
+    }
     if msg == WM_INPUT {
         let mut n = 0;
         let head = size_of::<RAWINPUTHEADER>() as u32;
@@ -144,6 +247,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                         let Some(s) = s else { return };
                         for i in 0..count {
                             let fingers = s.read(std::slice::from_raw_parts_mut(first.add(i * size), size));
+                            if let (Some(p), None) = (fingers.first(), w.touch.start) { touched(*p); }
                             if let Some(tap) = w.touch.step(Instant::now(), &fingers) { let _ = w.tx.send(tap); }
                         }
                     });
@@ -170,6 +274,8 @@ pub fn start() {
         // Звіти сенсорного екрана, хоч би яке вікно було попереду.
         let d = RAWINPUTDEVICE { usUsagePage: 0x0D, usUsage: 0x04, dwFlags: RIDEV_INPUTSINK, hwndTarget: h };
         if RegisterRawInputDevices(&d, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 { note("дотики недоступні".into()); }
+        repair();
+        SetTimer(h, 1, 250, None);
         let mut m: MSG = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 { DispatchMessageW(&m); }
     });
@@ -212,7 +318,11 @@ unsafe fn focused(ui: &IUIAutomation) -> windows::core::Result<Found> {
 /// Ховає стандартну клавіатуру, якщо вона на екрані. Каже, чи була.
 unsafe fn dismiss(pane: &IFrameworkInputPane) -> bool {
     let shown = shown(pane);
-    if shown { toggle_windows_keyboard(); }
+    if shown {
+        // Завіса лишається, доки клавіатура зникає.
+        veil(&input_windows(), Duration::from_millis(1500));
+        toggle_windows_keyboard();
+    }
     shown
 }
 
@@ -267,8 +377,11 @@ fn judge(rx: Receiver<(f32, f32)>) {
             let Some((ui, pane)) = &mut tools else { continue };
             if look(ui, pane.as_ref(), at) {
                 // Windows і далі каже, що клавіатура на екрані: вірити цьому не можна, повертаємо як було.
-                std::thread::sleep(Duration::from_millis(900));
-                if pane.as_ref().is_some_and(|p| shown(p)) { toggle_windows_keyboard(); *pane = None; }
+                std::thread::sleep(Duration::from_millis(700));
+                if pane.as_ref().is_some_and(|p| dismiss(p)) {
+                    std::thread::sleep(Duration::from_millis(700));
+                    if pane.as_ref().is_some_and(|p| shown(p)) { *pane = None; }
+                }
             }
         }
     }
@@ -280,8 +393,14 @@ unsafe fn look(ui: &IUIAutomation, pane: Option<&IFrameworkInputPane>, at: Optio
     let (mut field, mut last) = (None, None);
     // Браузер на перший запит відповідає не одразу, а клавіатура Windows виїжджає із запізненням.
     for wait in [120, 300, 550, 900, 1300] {
-        std::thread::sleep(Duration::from_millis(wait).saturating_sub(start.elapsed()));
-        let windows = pane.is_some_and(|p| dismiss(p));
+        let mut windows = false;
+        // Що швидше її помітити, то менше сторінка встигне посунутися.
+        loop {
+            windows = windows || pane.is_some_and(|p| dismiss(p));
+            let left = Duration::from_millis(wait).saturating_sub(start.elapsed());
+            if windows || left.is_zero() { break; }
+            std::thread::sleep(left.min(Duration::from_millis(25)));
+        }
         if field.is_none() {
             let f = focused(ui).ok();
             let hit = f.as_ref().is_some_and(|f| f.editable && at.is_none_or(|p| {
@@ -298,7 +417,8 @@ unsafe fn look(ui: &IUIAutomation, pane: Option<&IFrameworkInputPane>, at: Optio
         if windows { break; }
     }
     let what = last.as_ref().map_or("-", |f| &f.what);
-    note(format!("{what}, {}", match field { Some(true) => "поле (Windows)", Some(false) => "поле", None => "не поле" }));
+    let v = VEIL.try_lock().map_or(0, |v| v.windows.len());
+    note(format!("{what}, завіса {v}/{}, {}", input_windows().len(), match field { Some(true) => "поле (Windows)", Some(false) => "поле", None => "не поле" }));
     // Торкнулися поза полем – клавіатуру, що відкрилася сама, вже не треба.
     if field.is_none() && last.is_some_and(|f| !f.editable) { PostMessageW(tray_window(), WM_KEYBOARD, 3, 0); }
     field == Some(true)
@@ -339,6 +459,23 @@ mod tests {
         assert!(!can_type(UIA_DocumentControlTypeId, "Chrome", Some(false), true)); // сторінка
         assert!(can_type(UIA_DocumentControlTypeId, "XAML", Some(false), true)); // Блокнот
         assert!(!can_type(UIA_ButtonControlTypeId, "Chrome", None, false));
+    }
+
+    #[test]
+    fn veil_hides_a_window_and_gives_it_back() {
+        unsafe {
+            let h = CreateWindowExW(WS_EX_TOOLWINDOW, wide("STATIC").as_ptr(), std::ptr::null(), WS_POPUP, 0, 0, 9, 9,
+                std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+            let old = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            let alpha = || { let (mut a, mut f) = (255, 0); GetLayeredWindowAttributes(h, std::ptr::null_mut(), &mut a, &mut f); a };
+            veil(&[h], VEIL_TIME);
+            veil(&[h], VEIL_TIME); // другий дотик не має зіпсувати збереженого стилю
+            assert_eq!((GetWindowLongPtrW(h, GWL_EXSTYLE) & CLEAR, alpha()), (CLEAR, 0));
+            unveil();
+            assert_eq!(GetWindowLongPtrW(h, GWL_EXSTYLE), old);
+            assert!(VEIL.lock().unwrap().until.is_none());
+            DestroyWindow(h);
+        }
     }
 
     #[test]

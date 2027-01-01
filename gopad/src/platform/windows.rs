@@ -746,6 +746,7 @@ fn quit() {
     crate::runtime::shutdown();
     frames::stop();
     quiet_windows_keyboard(false);
+    typing::unveil();
     restore_pad();
     unsafe {
         let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
