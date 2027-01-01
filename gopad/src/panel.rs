@@ -98,6 +98,8 @@ pub struct Hw {
     /// Radeon Super Resolution. None – драйвер її не має.
     pub rsr: Option<bool>,
     pub brightness: Option<u8>, pub volume: Option<u8>, pub muted: bool,
+    /// Програми, що мають звук.
+    pub sounds: Vec<Sound>,
     pub bluetooth: Option<bool>, pub wifi: Option<bool>,
     pub sizes: Vec<(u32, u32)>, pub size: (u32, u32),
     pub rates: Vec<u32>, pub rate: u32,
@@ -111,10 +113,17 @@ pub struct Hw {
     pub error: Option<String>,
 }
 
+/// Гучність однієї програми.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound { pub id: u32, pub name: String, pub volume: u8, pub muted: bool }
+
+/// Раніше «Гучність програм» відкривала цю сторінку Windows; у налаштуваннях людей лишилася саме вона.
+pub const MIXER: &str = "ms-settings:apps-volume";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Power(Power),
-    Brightness(u8), Volume(u8), Mute,
+    Brightness(u8), Volume(u8), Mute, AppVolume(u32, u8), AppMute(u32, bool),
     Bluetooth(bool), Wifi(bool),
     Size(u32, u32), Rate(u32),
     Light(u8), Touchpad(bool), TouchVibration(bool), Sleep(u8), Rsr(bool), ChargeLimit(bool),
@@ -128,6 +137,8 @@ impl Hw {
             Cmd::Brightness(v) => self.brightness = Some(*v),
             Cmd::Volume(v) => { self.volume = Some(*v); self.muted = false; }
             Cmd::Mute => self.muted = !self.muted,
+            Cmd::AppVolume(id, v) => if let Some(s) = self.sounds.iter_mut().find(|s| s.id == *id) { (s.volume, s.muted) = (*v, false); },
+            Cmd::AppMute(id, on) => if let Some(s) = self.sounds.iter_mut().find(|s| s.id == *id) { s.muted = *on; },
             Cmd::Bluetooth(on) => self.bluetooth = Some(*on),
             Cmd::Wifi(on) => self.wifi = Some(*on),
             Cmd::Size(w, h) => self.size = (*w, *h),
@@ -198,6 +209,7 @@ impl Quick {
             Quick::Std(t) => TILES.iter().find(|x| x.0 == *t).map_or("", |x| x.1),
             Quick::Own { action, .. } => match action {
                 Action::Keys(_) => "\u{EDA7}",
+                Action::Run { path, .. } if path == MIXER => "\u{E9E9}",
                 Action::Run { path, .. } if path.starts_with("http") => "\u{E774}",
                 Action::Run { .. } => "\u{E768}",
                 Action::Preset(_) | Action::NextPreset => "\u{E7FC}",
@@ -235,6 +247,8 @@ pub enum Page {
     Devs,
     Dev(String),
     /// Зміна кнопок швидкого доступу.
+    /// Гучність окремих програм.
+    Mixer,
     Tiles, Add, Tile(usize), Keys(usize), Run(usize), Name(usize),
 }
 
@@ -250,7 +264,7 @@ impl Page {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Slide { Watts(usize), Brightness, Volume, Sleep, Gyro }
+pub enum Slide { Watts(usize), Brightness, Volume, App(u32), Sleep, Gyro }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -443,6 +457,7 @@ fn general(c: &mut Column, v: &View) {
     };
     slide("Яскравість", Slide::Brightness, hw.brightness);
     slide("Гучність", Slide::Volume, hw.volume);
+    if hw.volume.is_some() { c.button("Гучність програм", Act::Page(Some(Page::Mixer))); }
     if let Some(on) = hw.bluetooth { c.toggle("Bluetooth", on, Act::Do(Cmd::Bluetooth(!on))); }
     if let Some(on) = hw.wifi { c.toggle("Wi-Fi", on, Act::Do(Cmd::Wifi(!on))); }
     if !hw.sizes.is_empty() {
@@ -613,6 +628,7 @@ fn page(c: &mut Column, v: &View, p: &Page) {
         Page::Nets => (None, "Wi-Fi".to_string()),
         Page::Devs => (None, "Bluetooth".to_string()),
         Page::Net(s) | Page::Key(s) => (Some(Page::Nets), String::from_utf8_lossy(s).into_owned()),
+        Page::Mixer => (None, "Гучність програм".to_string()),
         Page::Tiles => (None, "Зміна кнопок".to_string()),
         Page::Add => (Some(Page::Tiles), "Нова кнопка".to_string()),
         Page::Tile(i) => (Some(Page::Tiles), v.tiles.get(*i).map(Quick::label).unwrap_or_default()),
@@ -642,8 +658,30 @@ fn page(c: &mut Column, v: &View, p: &Page) {
             Some(d) => dev(c, l, d),
             None => c.note("Пристрою вже не видно.", false),
         },
+        Page::Mixer => mixer(c, v.hw),
         _ => edit_tiles(c, v, p),
     }
+}
+
+fn mixer(c: &mut Column, hw: &Hw) {
+    if !hw.ready { return c.note(READING, false); }
+    let mut line = |name: &str, id, volume: u8, muted, mute| {
+        c.note(name, false);
+        let (w, h) = (52.0, 48.0);
+        let slider = Body::Slider { name: "", id, min: 0, max: 100, value: volume as u32, unit: "" };
+        let icon = if muted { "\u{E74F}" } else { "\u{E767}" };
+        let button = Body::Link { icon, text: String::new(), sub: String::new(), on: muted, act: Act::Do(mute) };
+        c.items.push(Item { x: Column::X, y: c.y, w, h, body: button });
+        c.items.push(Item { x: Column::X + w + GAP, y: c.y, w: Column::W - w - GAP, h, body: slider });
+        c.y += h + GAP;
+    };
+    if let Some(v) = hw.volume { line("Загальна", Slide::Volume, v, hw.muted, Cmd::Mute); }
+    for s in &hw.sounds {
+        let name: String = s.name.chars().take(48).collect();
+        line(&name, Slide::App(s.id), s.volume, s.muted, Cmd::AppMute(s.id, !s.muted));
+    }
+    if hw.sounds.is_empty() { c.note("Зараз жодна програма не відтворює звук. Увімкніть його, і програма зʼявиться тут.", false); }
+    c.button("Параметри звуку Windows", Act::Settings("ms-settings:sound"));
 }
 
 fn field(c: &mut Column, v: &View, secret: bool) {
@@ -810,7 +848,11 @@ pub fn monitor(level: u8, hw: &Hw, f: Option<Frames>) -> Vec<(&'static str, Stri
 // ---------- повзунки ----------
 
 /// Доріжка повзунка: де починається й скільки займає.
-pub fn track(i: &Item) -> (f32, f32) { (i.x + 92.0, i.w - 92.0 - 62.0) }
+pub fn track(i: &Item) -> (f32, f32) {
+    // Без назви повзунок довший.
+    let left = if matches!(i.body, Body::Slider { name: "", .. }) { 22.0 } else { 92.0 };
+    (i.x + left, i.w - left - 62.0)
+}
 
 pub fn slide_at(i: &Item, x: f32) -> Option<(Slide, u32)> {
     let Body::Slider { id, min, max, .. } = i.body else { return None };
@@ -833,7 +875,8 @@ pub fn curve_at(i: &Item, x: f32, y: f32) -> (usize, u8) {
 /// Приклад стану: для перевірки вигляду без приставки.
 #[cfg(any(test, debug_assertions))]
 pub fn demo() -> Hw {
-    Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80), left: Some(130), charge_limit: Some(true), charging: false, charge_info: String::new(),
+    Hw { ready: true, cpu: Some(0.38), gpu: Some(0.05), vram: Some(0.24), ram: Some(0.54), legion: true, admin: true, ac: true, battery: Some(80), left: Some(130), charge_limit: Some(true), sounds: [("Google Chrome", 70, false), ("Mercenary Kings", 35, false), ("Звуки Windows", 100, true)].into_iter().enumerate()
+            .map(|(i, (n, volume, muted))| Sound { id: i as u32, name: n.into(), volume, muted }).collect(), charging: false, charge_info: String::new(),
         mode: Some(CUSTOM), watts: Some([15, 30, 40]), temp: Some(67), fan_rpm: Some(3200), rsr: Some(false), brightness: Some(80), volume: Some(60), muted: false,
         bluetooth: Some(true), wifi: Some(true), sizes: vec![(1280, 800), (1600, 1000), (1920, 1200)], size: (1920, 1200),
         rates: vec![60, 120], rate: 120, light: Some(0), touchpad: Some(true), touch_vibration: Some(false), sleep: Some(5), error: None }
@@ -858,6 +901,22 @@ mod tests {
         t.push(Quick::own("", Action::keys(&["Ctrl", "C"])));
         t.push(Quick::own("Пошта", Action::Run { path: "https://mail.com".into(), args: String::new() }));
         t
+    }
+
+    #[test]
+    fn every_program_has_its_own_volume() {
+        let p = Power::default();
+        let mut hw = demo();
+        hw.assume(&Cmd::AppVolume(1, 50));
+        hw.assume(&Cmd::AppMute(0, true));
+        assert_eq!(hw.sounds.iter().map(|s| (s.volume, s.muted)).collect::<Vec<_>>(), [(70, true), (50, false), (100, true)]);
+        let items = build(Tab::Quick, &View { page: Some(&Page::Mixer), ..view(&hw, &p) }).0;
+        let sliders: Vec<_> = items.iter().filter(|i| matches!(i.body, Body::Slider { .. })).collect();
+        assert_eq!(sliders.len(), 4);
+        let (from, len) = track(sliders[2]);
+        assert_eq!(slide_at(sliders[2], from + len), Some((Slide::App(1), 100)));
+        // Збережена раніше кнопка теж веде сюди.
+        assert!(crate::keys::READY.iter().any(|r| r.1 == MIXER));
     }
 
     #[test]
@@ -971,7 +1030,7 @@ mod tests {
     fn items_fit_and_do_not_overlap() {
         let (hw, p) = (demo(), Power { fan: Fan::Curve, ..Default::default() });
         let pages = [Page::Nets, Page::Net("Дім 5G".into()), Page::Key("Телефон".into()), Page::Devs, Page::Dev("Bluetooth#Bluetooth0-Миша".into()),
-            Page::Tiles, Page::Add, Page::Tile(15), Page::Keys(14), Page::Run(15), Page::Name(15)];
+            Page::Mixer, Page::Tiles, Page::Add, Page::Tile(15), Page::Keys(14), Page::Run(15), Page::Name(15)];
         let prompt = Links { prompt: Some(Prompt::Enter), ..crate::links::demo() };
         let views = TABS.iter().map(|t| (t.0, None)).chain(pages.iter().map(|p| (Tab::Quick, Some(p))));
         for (t, page) in views {

@@ -3,9 +3,11 @@ mod frames;
 mod hardware;
 mod keyboard;
 mod links;
+mod mixer;
 mod monitor;
 mod panel;
 mod radeon;
+mod typing;
 
 use super::{Diag, Drivers, Foreground};
 use crate::engine::{Input, Output};
@@ -483,7 +485,14 @@ fn shell(verb: &str, path: &str, args: &str) -> Result<(), String> {
     if r > 32 { Ok(()) } else { Err(format!("Не вдалося запустити {path}")) }
 }
 
-pub fn run(path: &str, args: &str) -> Result<(), String> { shell("open", path, args) }
+pub fn run(path: &str, args: &str) -> Result<(), String> {
+    // Гучність програм є в Пульті, параметри Windows для неї не потрібні.
+    if path == crate::panel::MIXER {
+        unsafe { PostMessageW(tray_window(), WM_PANEL, 1, 0) };
+        return Ok(());
+    }
+    shell("open", path, args)
+}
 
 pub fn pick_file() -> Option<String> {
     rfd::FileDialog::new().add_filter("Програми", &["exe", "bat", "cmd", "lnk", "url"])
@@ -498,6 +507,12 @@ pub fn start_hardware(power: crate::panel::Power, charge_limit: Option<bool>) {
     unsafe { PostMessageW(tray_window(), WM_MONITOR, 0, 0) };
 }
 pub fn toggle_panel() { unsafe { PostMessageW(tray_window(), WM_PANEL, 0, 0) }; }
+pub use typing::{last_touch, quiet_windows_keyboard};
+/// Стежить за дотиками до полів введення. Саме стеження дешеве, тож працює завжди.
+pub fn start_typing(auto: bool) {
+    quiet_windows_keyboard(auto);
+    typing::start();
+}
 pub fn show_keyboard() { unsafe { PostMessageW(tray_window(), WM_KEYBOARD, 1, 0) }; }
 
 pub fn is_admin() -> bool { unsafe { IsUserAnAdmin() != 0 } }
@@ -730,6 +745,7 @@ fn quit() {
     if QUITTING.swap(true, Ordering::SeqCst) { return; }
     crate::runtime::shutdown();
     frames::stop();
+    quiet_windows_keyboard(false);
     restore_pad();
     unsafe {
         let h = FindWindowW(wide(TRAY_CLASS).as_ptr(), std::ptr::null());
@@ -762,7 +778,10 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     match msg {
         WM_SHOW => show_window(),
         WM_TOAST => show_toast(),
+        WM_KEYBOARD if w == 2 => keyboard::auto_show((l >> 16) as i16 as i32, l as i16 as i32),
+        WM_KEYBOARD if w == 3 => keyboard::auto_hide(),
         WM_KEYBOARD => keyboard::toggle(w == 1),
+        WM_PANEL if w == 1 => panel::open(crate::panel::Page::Mixer),
         WM_PANEL => panel::toggle(),
         WM_MONITOR => monitor::apply(),
         // Після сну й зміни живлення прошивка скидає вибрані вати.
@@ -783,7 +802,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         WM_TRAY if l as u32 == WM_RBUTTONUP => {
             let menu = CreatePopupMenu();
             AppendMenuW(menu, MF_STRING, 1, wide("Відкрити").as_ptr());
-            AppendMenuW(menu, MF_STRING, 4, wide("Праве меню").as_ptr());
+            AppendMenuW(menu, MF_STRING, 4, wide("Пульт").as_ptr());
             AppendMenuW(menu, MF_STRING, 3, wide("Клавіатура").as_ptr());
             AppendMenuW(menu, MF_STRING, 2, wide("Вийти").as_ptr());
             let mut p = POINT { x: 0, y: 0 };

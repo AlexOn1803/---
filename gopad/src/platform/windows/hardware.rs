@@ -87,7 +87,7 @@ pub fn start(power: Power, charge_limit: Option<bool>) {
                         // Повзунок шле багато значень: важливе лише останнє.
                         let newer = queue[i + 1..].iter()
                             .any(|n| matches!(n, Msg::Do(n) if std::mem::discriminant(n) == std::mem::discriminant(c)));
-                        if !newer || *c == Cmd::Mute { d.run(c); }
+                        if !newer || matches!(c, Cmd::Mute | Cmd::AppMute(..)) { d.run(c); }
                         PENDING.fetch_sub(1, Ordering::SeqCst);
                     }
                 }
@@ -164,6 +164,8 @@ impl Device {
                 a.SetMasterVolumeLevelScalar(*v as f32 / 100.0, std::ptr::null())
             }),
             Cmd::Mute => self.audio(|a| unsafe { a.SetMute(!a.GetMute()?.as_bool(), std::ptr::null()) }),
+            Cmd::AppVolume(id, v) => mixer::set(*id, Some(*v), false),
+            Cmd::AppMute(id, on) => mixer::set(*id, None, *on),
             Cmd::Bluetooth(on) => self.set_radio(RadioKind::Bluetooth, *on),
             Cmd::Wifi(on) => self.set_radio(RadioKind::WiFi, *on),
             Cmd::Size(w, h) => set_display(|m| (m.dmPelsWidth, m.dmPelsHeight) == (*w, *h)),
@@ -198,6 +200,7 @@ impl Device {
             }
         }
         let radio = |k| self.radios.iter().find(|r| r.Kind() == Ok(k)).and_then(|r| r.State().ok()).map(|s| s == RadioState::On);
+        h.sounds = mixer::read();
         h.bluetooth = radio(RadioKind::Bluetooth);
         h.wifi = radio(RadioKind::WiFi);
 

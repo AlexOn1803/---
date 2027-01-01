@@ -172,6 +172,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         crate::runtime::shutdown();
+        platform::quiet_windows_keyboard(false);
         platform::restore_pad();
     }
 }
@@ -420,6 +421,10 @@ impl App {
         if toggle(ui, w, "Вимкнути Legion Space", hint, c.block_legion_space) { self.set_block(c, !c.block_legion_space); }
         if toggle(ui, w, "Не подвоювати стрілки у Провіднику", "Windows сама гортає хрестовиною. Вимкніть, якщо там вона перестане діяти", c.arrows_once) {
             c.arrows_once = !c.arrows_once;
+        }
+        if toggle(ui, w, "Клавіатура GoPad у полях введення", "Торкніться поля – відкриється вона, а не стандартна клавіатура Windows", c.auto_keyboard) {
+            c.auto_keyboard = !c.auto_keyboard;
+            platform::quiet_windows_keyboard(c.auto_keyboard);
         }
         ui.add_space(8.0);
         heading(ui, "Повна заміна геймпада");
@@ -680,11 +685,11 @@ fn report(live: &Live) -> String {
         None => "немає".into(),
     };
     let hex: Vec<String> = d.raw_report.iter().take(32).map(|b| format!("{b:02X}")).collect();
-    format!("GoPad {}\nXInput: {x}\nСлужбовий канал (Legion, Y1, Y2): {}\nДані: {}\nПристрої 1A86:\n{}\nОстання програма: {}",
+    format!("GoPad {}\nXInput: {x}\nСлужбовий канал (Legion, Y1, Y2): {}\nДані: {}\nПристрої 1A86:\n{}\nОстання програма: {}\nОстанній дотик: {}",
         env!("CARGO_PKG_VERSION"), if d.raw_open { "відкрито" } else { "немає" },
         if hex.is_empty() { "немає".into() } else { hex.join(" ") },
         if d.devices.is_empty() { "немає".into() } else { d.devices.join("\n") },
-        live.game.as_deref().unwrap_or("немає"))
+        live.game.as_deref().unwrap_or("немає"), platform::last_touch())
 }
 
 // ---------- малюнок приставки ----------

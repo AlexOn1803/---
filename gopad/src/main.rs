@@ -29,6 +29,8 @@ fn main() -> eframe::Result {
     let shared = runtime::start(model::Config::load());
     let (power, limit) = { let c = shared.config.lock().unwrap(); (c.power.clone(), c.charge_limit) };
     platform::start_hardware(power, limit);
+    let auto = shared.config.lock().unwrap().auto_keyboard;
+    platform::start_typing(auto);
     let hidden = std::env::args().any(|a| a == "--hidden");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_title(TITLE)

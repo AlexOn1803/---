@@ -65,13 +65,22 @@ thread_local!(static PANEL: RefCell<Panel> = RefCell::new(Panel::default()));
 
 fn with<R>(f: impl FnOnce(&mut Panel) -> R) -> Option<R> { PANEL.with(|p| p.try_borrow_mut().ok().map(|mut p| f(&mut p))) }
 
-fn window() -> HWND { unsafe { FindWindowW(wide(CLASS).as_ptr(), std::ptr::null()) } }
+pub fn window() -> HWND { unsafe { FindWindowW(wide(CLASS).as_ptr(), std::ptr::null()) } }
 
 pub unsafe fn create(inst: HINSTANCE) { draw::overlay(inst, CLASS, Some(proc), 250); }
 
 pub unsafe fn toggle() {
     let h = window();
     if IsWindowVisible(h) == 0 { show(h) } else { hide(h) }
+}
+
+/// Відкриває Пульт одразу на потрібній сторінці; друге натискання ховає.
+pub unsafe fn open(page: Page) {
+    let h = window();
+    if IsWindowVisible(h) == 0 {
+        with(|p| p.next = Some(page));
+        show(h);
+    } else if with(|p| p.page.as_ref() == Some(&page)) == Some(true) { hide(h) } else { go(h, Some(page)) }
 }
 
 // ---------- сторінки й введення ----------
@@ -415,6 +424,7 @@ fn slide(p: &mut Panel, id: Slide, v: u32, done: bool) {
     match id {
         Slide::Brightness if changed || done => hardware::send(Cmd::Brightness(v as u8)),
         Slide::Volume if changed || done => hardware::send(Cmd::Volume(v as u8)),
+        Slide::App(id) if changed || done => hardware::send(Cmd::AppVolume(id, v as u8)),
         Slide::Sleep if done => hardware::send(Cmd::Sleep(v as u8)),
         Slide::Gyro if done => if let Some(s) = crate::runtime::shared() {
             let mut c = s.config.lock().unwrap();

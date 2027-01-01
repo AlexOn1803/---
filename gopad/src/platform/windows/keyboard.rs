@@ -22,6 +22,8 @@ struct Board {
     cells: Vec<Cell>,
     size: (f32, f32),
     top: bool,
+    /// Відкрилася сама, через дотик до поля.
+    auto: bool,
     caps: bool,
     /// Останній стан Caps від системи: потік без фокуса дізнається про зміну із запізненням.
     system_caps: bool,
@@ -39,13 +41,29 @@ pub fn window() -> HWND { unsafe { FindWindowW(wide(CLASS).as_ptr(), std::ptr::n
 
 pub unsafe fn create(inst: HINSTANCE) {
     BOARD.with(|b| *b.borrow_mut() = Some(Board { osk: Osk::default(), cells: osk::layout(), size: (1.0, 1.0),
-        top: false, caps: false, system_caps: false, layout: std::ptr::null_mut() }));
+        top: false, auto: false, caps: false, system_caps: false, layout: std::ptr::null_mut() }));
     draw::overlay(inst, CLASS, Some(proc), 246);
 }
 
 pub unsafe fn toggle(always_show: bool) {
     let h = window();
     if IsWindowVisible(h) == 0 { show(h) } else if !always_show { hide(h) }
+}
+
+/// Поле введення між `from` і `to` на екрані: клавіатура стає там, де менше його закриває.
+pub unsafe fn auto_show(from: i32, to: i32) {
+    let h = window();
+    if IsWindowVisible(h) != 0 { return; }
+    let r = draw::game_monitor();
+    let ht = height(&r);
+    let covered = |top: i32| (to.min(top + ht) - from.max(top)).max(0);
+    let (low, high) = (covered(r.bottom - ht), covered(r.top));
+    with(|b| { b.top = high < low; b.auto = true; });
+    show(h);
+}
+
+pub unsafe fn auto_hide() {
+    if with(|b| b.auto) == Some(true) { hide(window()); }
 }
 
 unsafe fn show(h: HWND) {
@@ -59,16 +77,17 @@ unsafe fn show(h: HWND) {
 unsafe fn hide(h: HWND) {
     KillTimer(h, POLL);
     KillTimer(h, REPEAT);
-    let ups = with(|b| b.osk.reset()).unwrap_or_default();
+    let ups = with(|b| { b.auto = false; b.osk.reset() }).unwrap_or_default();
     perform(h, ups);
     ShowWindow(h, SW_HIDE);
 }
 
+fn height(r: &RECT) -> i32 { ((r.right - r.left) * 32 / 100).min((r.bottom - r.top) * 55 / 100) }
+
 /// На всю ширину екрана, унизу або вгорі, якщо поле введення опинилося під клавіатурою.
 unsafe fn place(h: HWND) {
     let r = draw::game_monitor();
-    let (w, full) = (r.right - r.left, r.bottom - r.top);
-    let ht = (w * 32 / 100).min(full * 55 / 100);
+    let (w, ht) = (r.right - r.left, height(&r));
     let top = with(|b| { b.size = (w as f32, ht as f32); b.top }).unwrap_or(false);
     let y = if top { r.top } else { r.bottom - ht };
     SetWindowPos(h, HWND_TOPMOST, r.left, y, w, ht, SWP_NOACTIVATE | SWP_SHOWWINDOW);
