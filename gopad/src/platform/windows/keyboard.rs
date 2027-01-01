@@ -47,19 +47,26 @@ pub unsafe fn create(inst: HINSTANCE) {
 
 pub unsafe fn toggle(always_show: bool) {
     let h = window();
-    if IsWindowVisible(h) == 0 { show(h) } else if !always_show { hide(h) }
+    if IsWindowVisible(h) == 0 { remembered(); show(h) } else if !always_show { hide(h) }
 }
 
-/// Поле введення між `from` і `to` на екрані: клавіатура стає там, де менше його закриває.
-pub unsafe fn auto_show(from: i32, to: i32) {
+/// Торкнулися поля введення: відкривається там, де людина її лишила.
+pub unsafe fn auto_show() {
     let h = window();
     if IsWindowVisible(h) != 0 { return; }
-    let r = draw::game_monitor();
-    let ht = height(&r);
-    let covered = |top: i32| (to.min(top + ht) - from.max(top)).max(0);
-    let (low, high) = (covered(r.bottom - ht), covered(r.top));
-    with(|b| { b.top = high < low; b.auto = true; });
+    with(|b| b.auto = true);
+    remembered();
     show(h);
+}
+
+fn docked_top() -> bool { crate::runtime::shared().is_some_and(|s| s.config.lock().unwrap().keyboard_top) }
+
+/// Ставить клавіатуру туди, де її лишили востаннє.
+fn remembered() { let top = docked_top(); with(|b| b.top = top); }
+
+fn dock(top: bool) {
+    if let Some(s) = crate::runtime::shared() { s.config.lock().unwrap().keyboard_top = top; }
+    with(|b| b.top = top);
 }
 
 pub unsafe fn auto_hide() {
@@ -84,7 +91,7 @@ unsafe fn hide(h: HWND) {
 
 fn height(r: &RECT) -> i32 { ((r.right - r.left) * 32 / 100).min((r.bottom - r.top) * 55 / 100) }
 
-/// На всю ширину екрана, унизу або вгорі, якщо поле введення опинилося під клавіатурою.
+/// На всю ширину екрана, унизу або вгорі.
 unsafe fn place(h: HWND) {
     let r = draw::game_monitor();
     let (w, ht) = (r.right - r.left, height(&r));
@@ -151,7 +158,7 @@ pub unsafe fn open_for_panel() -> bool {
 pub unsafe fn close_for_panel(hide_it: bool) {
     let h = window();
     if IsWindowVisible(h) == 0 { return; }
-    if hide_it { hide(h) } else { show(h) }
+    if hide_it { hide(h) } else { remembered(); show(h) }
 }
 
 unsafe fn perform(h: HWND, all: Vec<Do>) {
@@ -178,7 +185,7 @@ unsafe fn perform(h: HWND, all: Vec<Do>) {
             Do::Lang => chord(osk::LANG),
             Do::Emoji => chord(osk::EMOJI),
             Do::App => toggle_window(),
-            Do::Dock => { with(|b| b.top = !b.top); place(h); }
+            Do::Dock => { dock(!docked_top()); place(h); }
             Do::Close => hide(h),
             _ => {}
         }

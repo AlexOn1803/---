@@ -779,7 +779,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     match msg {
         WM_SHOW => show_window(),
         WM_TOAST => show_toast(),
-        WM_KEYBOARD if w == 2 => keyboard::auto_show((l >> 16) as i16 as i32, l as i16 as i32),
+        WM_KEYBOARD if w == 2 => keyboard::auto_show(),
         WM_KEYBOARD if w == 3 => keyboard::auto_hide(),
         WM_KEYBOARD => keyboard::toggle(w == 1),
         WM_PANEL if w == 1 => panel::open(crate::panel::Page::Mixer),

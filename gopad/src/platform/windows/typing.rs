@@ -311,9 +311,7 @@ unsafe fn look(ui: &IUIAutomation, pane: Option<&IFrameworkInputPane>, at: Optio
                 p.x >= f.rect.left - 12 && p.x <= f.rect.right + 12 && p.y >= f.rect.top - 12 && p.y <= f.rect.bottom + 12
             }));
             if hit || windows {
-                let r = f.as_ref().filter(|f| f.editable).map_or((0, 0), |f| (f.rect.top, f.rect.bottom));
-                let pack = |v: i32| v.clamp(0, 0x7FFF) as isize;
-                PostMessageW(tray_window(), WM_KEYBOARD, 2, pack(r.0) << 16 | pack(r.1));
+                PostMessageW(tray_window(), WM_KEYBOARD, 2, 0);
                 field = Some(windows);
             }
             last = f;

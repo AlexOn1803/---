@@ -163,7 +163,7 @@ impl eframe::App for App {
             if c.active == before.active && s.active < c.presets.len() && c.presets.len() == before.presets.len() {
                 c.active = s.active;
             }
-            (c.power, c.monitor, c.vibration, c.charge_limit) = (s.power.clone(), s.monitor, s.vibration, s.charge_limit); // їх змінює лише Пульт
+            (c.power, c.monitor, c.vibration, c.charge_limit, c.keyboard_top) = (s.power.clone(), s.monitor, s.vibration, s.charge_limit, s.keyboard_top); // їх змінюють лише Пульт і клавіатура
             if c.tiles == before.tiles { c.tiles.clone_from(&s.tiles); }
             *s = c;
         }
