@@ -52,4 +52,4 @@ HidHide необов'язковий: пункт «Ховати справжні�
     cargo test
     cargo build --release --target x86_64-pc-windows-gnu   # потрібен mingw-w64
 
-`engine.rs` – логіка, `osk.rs` – екранна клавіатура, `panel.rs` – Пульт (`platform/windows/hardware.rs` – залізо, `links.rs` – Wi-Fi і Bluetooth, `mixer.rs` – звук програм, `typing.rs` – поля введення), `platform/windows.rs` – система, `raw.rs` – протокол, `ui.rs` – екран.
+`engine.rs` – логіка, `osk.rs` – екранна клавіатура, `panel.rs` – Пульт (`platform/windows/hardware.rs` – залізо, `links.rs` – Wi-Fi і Bluetooth, `mixer.rs` – звук програм, `typing.rs` – поля введення, `autostart.rs` – автозапуск), `platform/windows.rs` – система, `raw.rs` – протокол, `ui.rs` – екран.

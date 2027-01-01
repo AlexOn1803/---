@@ -7,6 +7,7 @@ mod mixer;
 mod monitor;
 mod panel;
 mod radeon;
+mod autostart;
 mod typing;
 
 use super::{Diag, Drivers, Foreground};
@@ -523,62 +524,7 @@ pub fn restart_as_admin() {
     if shell("runas", &exe.to_string_lossy(), "--wait").is_ok() { quit(false); }
 }
 
-const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-
-fn reg(args: &[&str]) -> bool {
-    Command::new("reg.exe").args(args).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
-}
-
-fn schtasks(args: &[&str]) -> bool {
-    Command::new("schtasks.exe").args(args).creation_flags(CREATE_NO_WINDOW).output().is_ok_and(|o| o.status.success())
-}
-
-/// Автозапуск із правами адміністратора: завдання Windows, що не питає дозволу щоразу.
-fn has_task() -> bool { schtasks(&["/Query", "/TN", "GoPad"]) }
-
-fn task_xml(exe: &str, user: &str) -> String {
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let (exe, user) = (esc(exe), esc(user));
-    format!(r#"<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
-<Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
-<Actions Context="Author"><Exec><Command>"{exe}"</Command><Arguments>--hidden</Arguments></Exec></Actions>
-</Task>"#)
-}
-
-fn create_task(exe: &str) -> bool {
-    let user = format!("{}\\{}", std::env::var("USERDOMAIN").unwrap_or_default(), std::env::var("USERNAME").unwrap_or_default());
-    // Тека програми, а не спільна тимчасова: файл описує запуск із повними правами.
-    let file = Config::dir().join("autostart.xml");
-    let _ = std::fs::create_dir_all(Config::dir());
-    let bytes: Vec<u8> = [0xFEFFu16].into_iter().chain(task_xml(exe, &user).encode_utf16()).flat_map(u16::to_le_bytes).collect();
-    let ok = std::fs::write(&file, bytes).is_ok() && schtasks(&["/Create", "/TN", "GoPad", "/XML", &file.to_string_lossy(), "/F"]);
-    let _ = std::fs::remove_file(file);
-    ok
-}
-
-pub fn autostart() -> bool { reg(&["query", RUN_KEY, "/v", "GoPad"]) || has_task() }
-
-/// Файл кожної версії має свою назву, тож автозапуск переводимо на ту, яку відкрили останньою.
-pub fn refresh_autostart() { std::thread::spawn(|| if autostart() { let _ = set_autostart(true); }); }
-
-pub fn set_autostart(on: bool) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let cmd = format!("\"{}\" --hidden", exe.display());
-    if is_admin() {
-        // Обидва способи разом запускали б програму двічі.
-        if has_task() && !on && !schtasks(&["/Delete", "/TN", "GoPad", "/F"]) { return Err("Не вдалося змінити автозапуск".into()); }
-        if on && create_task(&exe.to_string_lossy()) { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]); return Ok(()); }
-        if !on { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]); return Ok(()); }
-    } else if has_task() {
-        return Err("Автозапуск має права адміністратора. Щоб змінити його, перезапустіть GoPad як адміністратор".into());
-    }
-    let ok = if on { reg(&["add", RUN_KEY, "/v", "GoPad", "/t", "REG_SZ", "/d", &cmd, "/f"]) }
-        else { reg(&["delete", RUN_KEY, "/v", "GoPad", "/f"]) };
-    if ok { Ok(()) } else { Err("Не вдалося змінити автозапуск".into()) }
-}
+pub use autostart::{autostart, refresh_autostart, set_autostart};
 
 // ---------- Legion Space ----------
 
@@ -620,10 +566,7 @@ pub fn close_legion_space() {
 
 /// Тип запуску служби Lenovo: 2 – автоматично, 3 – вручну, 4 – вимкнено.
 pub fn legion_service_start() -> Option<u32> {
-    let key = format!(r"HKLM\SYSTEM\CurrentControlSet\Services\{LEGION_SERVICE}");
-    let out = Command::new("reg.exe").args(["query", &key, "/v", "Start"]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    u32::from_str_radix(text.split("0x").nth(1)?.split_whitespace().next()?, 16).ok()
+    autostart::system_number(&format!(r"SYSTEM\CurrentControlSet\Services\{LEGION_SERVICE}"), "Start")
 }
 
 /// Вмикає або вимикає Legion Space. Службу змінює окремий процес із правами адміністратора.
@@ -979,14 +922,5 @@ mod tests {
         b.apply(&Output::default());
         std::thread::sleep(Duration::from_millis(100));
         assert!(!down());
-    }
-}
-
-#[cfg(test)]
-mod autostart_tests {
-    #[test]
-    fn autostart_task_escapes_the_path() {
-        let x = super::task_xml(r"C:\A & B\GoPad.exe", r"PC\me");
-        assert!(x.contains(r#"<Command>"C:\A &amp; B\GoPad.exe"</Command>"#) && x.contains("HighestAvailable"));
     }
 }

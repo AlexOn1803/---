@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "gopad"
-version = "1.9.3"
+version = "1.9.4"
 dependencies = [
  "eframe",
  "hidapi",
