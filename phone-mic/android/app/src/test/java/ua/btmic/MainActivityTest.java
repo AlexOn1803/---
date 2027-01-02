@@ -165,6 +165,23 @@ public class MainActivityTest {
     }
 
     @Test
+    public void startAsksAboutBatteryOnceThenRuns() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(
+                Manifest.permission.RECORD_AUDIO, Manifest.permission.BLUETOOTH_CONNECT);
+        shadowOf(android.bluetooth.BluetoothAdapter.getDefaultAdapter()).setEnabled(true);
+        MainActivity a = launch();
+        find(a, "Увімкнути мікрофон").performClick();
+        android.content.Intent ask = shadowOf(a).getNextStartedActivity();
+        assertEquals(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, ask.getAction());
+        assertNull(shadowOf(a).getNextStartedService());
+
+        shadowOf(a).receiveResult(ask, android.app.Activity.RESULT_CANCELED, null);
+        assertEquals(MicService.class.getName(),
+                shadowOf(a).getNextStartedService().getComponent().getClassName());
+        assertNull(shadowOf(a).getNextStartedActivity());
+    }
+
+    @Test
     public void switchingMicrophoneKeepsStream() throws Exception {
         shadowOf(am).setInputDevices(Arrays.asList(builtin("bottom"), builtin("back")));
         List<Mic> mics = Mic.list(RuntimeEnvironment.getApplication(), am);

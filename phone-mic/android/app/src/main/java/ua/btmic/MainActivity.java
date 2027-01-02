@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothManager;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -19,6 +20,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.net.Uri;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -43,6 +46,7 @@ public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1;
     private static final int REQ_BLUETOOTH = 2;
     private static final int REQ_TEST = 3;
+    private static final int REQ_BATTERY = 4;
     private static final int TEST_SECONDS = 5;
     private static final int[] RATES = {16000, 24000, 48000};
     private static final String[] RATE_NAMES = {
@@ -142,7 +146,7 @@ public class MainActivity extends Activity {
         help.setText("1. Створи пару між телефоном і ПК у налаштуваннях Bluetooth.\n"
                 + "2. Натисни «Увімкнути мікрофон».\n"
                 + "3. На ПК відкрий BtMic, вибери цей телефон і натисни «Підключити».\n\n"
-                + "Екран можна вимкнути, передача триватиме.");
+                + "Програму можна закрити, а екран вимкнути: передача триватиме, доки не натиснеш «Зупинити».");
         add(root, help, 24);
 
         Button pair = new Button(this);
@@ -225,12 +229,30 @@ public class MainActivity extends Activity {
             startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQ_BLUETOOTH);
             return;
         }
+        if (askBattery()) return; // відповідь прийде в onActivityResult, і запуск продовжиться
         int q = quality.getSelectedItemPosition();
         prefs.edit().putInt("quality", q).putBoolean("voice", voice.isChecked()).apply();
         MicService.muted = false;
         startForegroundService(new Intent(this, MicService.class)
                 .putExtra(MicService.EXTRA_RATE, RATES[q])
                 .putExtra(MicService.EXTRA_VOICE, voice.isChecked()));
+    }
+
+    /** Один раз просить Android не присипляти програму у фоні. */
+    @android.annotation.SuppressLint("BatteryLife") // передача має тривати годинами з вимкненим екраном
+    private boolean askBattery() {
+        if (prefs.getBoolean("batteryAsked", false)
+                || getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) {
+            return false;
+        }
+        prefs.edit().putBoolean("batteryAsked", true).apply();
+        try {
+            startActivityForResult(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getPackageName())), REQ_BATTERY);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
+        }
     }
 
     private static List<String> required() {
@@ -264,6 +286,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         if (code == REQ_BLUETOOTH && result == RESULT_OK) startMic();
+        if (code == REQ_BATTERY) startMic(); // працюємо і в разі відмови
     }
 
     // ---------- вибір і тест мікрофона ----------

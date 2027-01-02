@@ -26,7 +26,9 @@ namespace BtMic
         private readonly Label _status = new Label { Dock = DockStyle.Fill, AutoSize = false, Height = 44 };
         private readonly LinkLabel _hint = new LinkLabel { Dock = DockStyle.Fill, AutoSize = false, Height = 52 };
         private readonly Timer _timer = new Timer { Interval = 50 };
+        private readonly TrayIcon _tray;
         private MicReceiver _receiver;
+        private bool _exiting;
 
         public MainForm()
         {
@@ -66,10 +68,53 @@ namespace BtMic
             _connect.Click += delegate { Toggle(); };
             _timer.Tick += delegate { _level.Value = _receiver == null ? 0 : Math.Min(100, _receiver.Level); };
             _timer.Start();
-            FormClosing += delegate { Save(); if (_receiver != null) _receiver.Stop(); };
+            _tray = new TrayIcon(Open, Toggle, Exit);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+            catch (Exception) { /* лишиться стандартний значок */ }
 
             LoadDevices();
             UpdateUi();
+        }
+
+        /// <summary>Хрестик лише ховає вікно в трей. Справжній вихід: «Вийти» в меню значка.</summary>
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            Save();
+            if (e.CloseReason == CloseReason.UserClosing && !_exiting)
+            {
+                e.Cancel = true;
+                Hide();
+                if (LoadSetting("TrayHint", 0) == 0)
+                {
+                    Store("TrayHint", 1);
+                    _tray.Notify("Програма працює далі тут, біля годинника. "
+                                 + "Щоб закрити її зовсім, натисни на значок правою кнопкою і вибери «Вийти».");
+                }
+                return;
+            }
+            if (_receiver != null) _receiver.Stop();
+            _tray.Dispose();
+            base.OnFormClosing(e);
+        }
+
+        private void Open()
+        {
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            Activate();
+        }
+
+        /// <summary>Програму запустили ще раз: показуємо вже відкриту.</summary>
+        public void OpenFromAnyThread()
+        {
+            try { BeginInvoke((Action)Open); }
+            catch (InvalidOperationException) { /* саме закривається */ }
+        }
+
+        private void Exit()
+        {
+            _exiting = true;
+            Close();
         }
 
         private void LoadDevices()
@@ -143,6 +188,7 @@ namespace BtMic
             if (phone == null || output.Length == 0)
             {
                 SetStatus("Вибери телефон і пристрій для виводу звуку", true);
+                Open(); // могли натиснути «Підключити» в треї
                 return;
             }
             Save();
@@ -170,9 +216,9 @@ namespace BtMic
             if (sender != _receiver) return; // повідомлення від зупиненого з'єднання
             switch (state)
             {
-                case MicState.Connecting: SetStatus("Підключення…", false); break;
-                case MicState.Streaming: SetStatus("Підключено, звук іде (" + detail + ")", false); break;
-                case MicState.Waiting: SetStatus(detail + ". Пробую ще раз…", true); break;
+                case MicState.Connecting: SetStatus("Підключення…", false, TrayIcon.Busy); break;
+                case MicState.Streaming: SetStatus("Підключено, звук іде (" + detail + ")", false, TrayIcon.Active); break;
+                case MicState.Waiting: SetStatus(detail + ". Пробую ще раз…", true, TrayIcon.Busy); break;
             }
         }
 
@@ -189,8 +235,11 @@ namespace BtMic
             _phones.Enabled = _outputs.Enabled = _latency.Enabled = idle;
         }
 
-        private void SetStatus(string text, bool error)
+        private void SetStatus(string text, bool error) { SetStatus(text, error, TrayIcon.Idle); }
+
+        private void SetStatus(string text, bool error, Color tray)
         {
+            _tray.Update(tray, text, _receiver == null ? "Підключити" : "Відключити");
             _status.Text = text;
             _status.ForeColor = error ? Color.Firebrick : SystemColors.ControlText;
         }
