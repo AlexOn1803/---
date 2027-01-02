@@ -7,6 +7,14 @@ import android.bluetooth.BluetoothManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.AudioAttributes;
+import android.media.AudioDeviceCallback;
+import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioManager;
+import android.media.AudioTrack;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -15,21 +23,27 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.RadioButton;
 import android.widget.ScrollView;
 import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final int REQ_PERMISSIONS = 1;
     private static final int REQ_BLUETOOTH = 2;
+    private static final int REQ_TEST = 3;
+    private static final int TEST_SECONDS = 5;
     private static final int[] RATES = {16000, 24000, 48000};
     private static final String[] RATE_NAMES = {
             "Економна (16 кГц), найстабільніша",
@@ -44,11 +58,30 @@ public class MainActivity extends Activity {
     private Button mute;
     private Spinner quality;
     private Switch voice;
+    private LinearLayout micList;
+
+    private final Map<String, MicTest.Result> results = new HashMap<>();
+    private AudioManager am;
+    private MicTest test;
+    private String testKey;
+    private volatile int testLevel;
+    private String testText = "";
+    private AudioTrack track;
+    private String playingKey;
+    private boolean shownRunning;
+
+    private final AudioDeviceCallback devices = new AudioDeviceCallback() {
+        @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { showMics(); }
+        @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { showMics(); }
+    };
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        am = getSystemService(AudioManager.class);
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        MicService.micKey = prefs.getString("mic", "");
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -80,6 +113,13 @@ public class MainActivity extends Activity {
             refresh();
         });
         add(root, mute, 4);
+
+        TextView micLabel = new TextView(this);
+        micLabel.setText("Мікрофон для передачі");
+        add(root, micLabel, 20);
+        micList = new LinearLayout(this);
+        micList.setOrientation(LinearLayout.VERTICAL);
+        add(root, micList, 0);
 
         TextView qualityLabel = new TextView(this);
         qualityLabel.setText("Якість звуку");
@@ -122,6 +162,21 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        am.registerAudioDeviceCallback(devices, handler);
+        showMics();
+    }
+
+    @Override
+    protected void onStop() {
+        am.unregisterAudioDeviceCallback(devices);
+        if (test != null) test.cancel();
+        stopPlayback();
+        super.onStop();
+    }
+
+    @Override
     protected void onPause() {
         handler.removeCallbacks(tick);
         super.onPause();
@@ -137,13 +192,15 @@ public class MainActivity extends Activity {
 
     private void refresh() {
         boolean running = MicService.running;
-        set(status, running ? MicService.status : message);
-        level.setProgress(running ? MicService.level : 0);
+        set(status, test != null ? testText : running ? MicService.status : message);
+        level.setProgress(test != null ? testLevel : running ? MicService.level : 0);
+        start.setEnabled(test == null);
+        if (running != shownRunning) showMics(); // під час передачі тест недоступний
         set(start, running ? "Зупинити" : "Увімкнути мікрофон");
         set(mute, MicService.muted ? "Мікрофон приглушено. Увімкнути звук" : "Приглушити");
         mute.setEnabled(running);
-        quality.setEnabled(!running);
-        voice.setEnabled(!running);
+        quality.setEnabled(!running && test == null);
+        voice.setEnabled(!running && test == null);
     }
 
     private String message = "Вимкнено";
@@ -151,6 +208,7 @@ public class MainActivity extends Activity {
     @android.annotation.SuppressLint("MissingPermission") // усі дозволи перевірено на початку методу
     private void startMic() {
         message = "Вимкнено";
+        stopPlayback();
         List<String> missing = new ArrayList<>();
         for (String p : required()) if (!granted(p)) missing.add(p);
         if (!missing.isEmpty()) {
@@ -188,6 +246,11 @@ public class MainActivity extends Activity {
 
     @Override
     public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        if (code == REQ_TEST) {
+            message = granted(Manifest.permission.RECORD_AUDIO)
+                    ? "Тепер натисни «Перевірити»" : "Потрібен дозвіл на мікрофон.\nНадай його в налаштуваннях програми";
+            return;
+        }
         if (code != REQ_PERMISSIONS) return;
         for (String p : required()) {
             if (!granted(p)) {
@@ -201,6 +264,172 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int code, int result, Intent data) {
         if (code == REQ_BLUETOOTH && result == RESULT_OK) startMic();
+    }
+
+    // ---------- вибір і тест мікрофона ----------
+
+    private void showMics() {
+        shownRunning = MicService.running;
+        micList.removeAllViews();
+        String selected = MicService.micKey;
+        boolean found = selected.isEmpty();
+        micList.addView(card("", "Автоматично", "Мікрофон вибирає телефон", null));
+        for (Mic mic : Mic.list(this, am)) {
+            found |= mic.key().equals(selected);
+            micList.addView(card(mic.key(), mic.title, mic.subtitle, mic));
+        }
+        if (!found) {
+            micList.addView(card(selected, prefs.getString("micTitle", "Вибраний мікрофон"), "Не підключено", null));
+        }
+    }
+
+    private View card(String key, String title, String subtitle, Mic mic) {
+        boolean selected = key.equals(MicService.micKey);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(8), dp(8), dp(8), dp(8));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xFF2B2F33);
+        bg.setCornerRadius(dp(10));
+        if (selected) bg.setStroke(dp(2), 0xFF64B5F6);
+        card.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        card.setLayoutParams(lp);
+
+        RadioButton radio = new RadioButton(this);
+        radio.setText(title);
+        radio.setTextSize(17);
+        radio.setTypeface(Typeface.DEFAULT_BOLD);
+        radio.setChecked(selected);
+        radio.setOnClickListener(v -> {
+            MicService.micKey = key;
+            prefs.edit().putString("mic", key).putString("micTitle", title).apply();
+            showMics();
+        });
+        add(card, radio, 0);
+        TextView kind = new TextView(this);
+        kind.setText(subtitle);
+        kind.setPadding(dp(8), 0, 0, 0);
+        add(card, kind, 0);
+
+        MicTest.Result r = results.get(key);
+        if (r != null) {
+            TextView verdict = new TextView(this);
+            verdict.setText(verdict(r));
+            verdict.setTextColor(r.error == null && r.rerouted == null
+                    && r.report.verdict == LevelAnalyzer.Verdict.OK ? 0xFF81C784 : 0xFFFFB74D);
+            verdict.setPadding(dp(8), 0, 0, 0);
+            add(card, verdict, 6);
+        }
+
+        LinearLayout row = new LinearLayout(this);
+        // Для «Автоматично» тест теж працює; немає його лише у відключеного мікрофона.
+        if (mic != null || key.isEmpty()) {
+            boolean testing = key.equals(testKey);
+            Button check = new Button(this);
+            check.setText(testing ? "Зупинити" : "Перевірити");
+            check.setEnabled(testing || (test == null && !MicService.running));
+            check.setOnClickListener(v -> {
+                if (test != null) test.cancel();
+                else startTest(key, title, mic);
+            });
+            row.addView(check, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }
+        if (r != null && r.pcm != null) {
+            Button play = new Button(this);
+            play.setText(key.equals(playingKey) ? "Стоп" : "Прослухати");
+            play.setEnabled(test == null && !MicService.running);
+            play.setOnClickListener(v -> play(key, r));
+            row.addView(play, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        }
+        add(card, row, 4);
+        return card;
+    }
+
+    private static String verdict(MicTest.Result r) {
+        if (r.error != null) return r.error;
+        if (r.rerouted != null) return "Телефон записав з іншого мікрофона: " + r.rerouted;
+        switch (r.report.verdict) {
+            case SILENT: return "Немає сигналу";
+            case QUIET: return "Дуже тихо: говори ближче або перевір, чи не закритий отвір";
+            case NO_SPEECH: return "Чути лише рівний шум. Повтори і говори під час тесту";
+            case CLIPPING: return "Працює, але звук перевантажений. Говори тихіше або далі";
+            default: return "Працює";
+        }
+    }
+
+    /** Записує з тими самими якістю й шумозаглушенням, що підуть на ПК. */
+    private void startTest(String key, String title, Mic mic) {
+        if (!granted(Manifest.permission.RECORD_AUDIO)) {
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, REQ_TEST);
+            return;
+        }
+        stopPlayback();
+        message = "Вимкнено";
+        MicTest current = new MicTest();
+        test = current;
+        testKey = key;
+        testLevel = 0;
+        testText = title + ": підключаю…";
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        int rate = RATES[quality.getSelectedItemPosition()];
+        boolean suppress = voice.isChecked();
+        new Thread(() -> {
+            MicTest.Result result = current.run(this, mic, rate, suppress, TEST_SECONDS, (peak, left) -> {
+                testLevel = peak;
+                handler.post(() -> testText = title + ": говори, ще " + left + " с");
+            });
+            handler.post(() -> {
+                results.put(key, result);
+                test = null;
+                testKey = null;
+                message = result.pcm != null ? "Готово. Натисни «Прослухати»" : "Тест не вдався";
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                showMics();
+            });
+        }, "btmic-test").start();
+        showMics();
+    }
+
+    private void play(String key, MicTest.Result r) {
+        boolean same = key.equals(playingKey);
+        stopPlayback();
+        if (same) return;
+        try {
+            track = new AudioTrack.Builder()
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                    .setAudioFormat(new AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(r.rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(r.pcm.length * 2)
+                    .build();
+            track.write(r.pcm, 0, r.pcm.length);
+            track.play();
+        } catch (IllegalStateException | IllegalArgumentException | UnsupportedOperationException e) {
+            stopPlayback();
+            message = "Не вдалося відтворити запис";
+            return;
+        }
+        playingKey = key;
+        AudioTrack current = track;
+        handler.postDelayed(() -> {
+            if (track == current) stopPlayback();
+        }, r.pcm.length * 1000L / r.rate + 300);
+        showMics();
+    }
+
+    private void stopPlayback() {
+        if (track == null) return;
+        track.release();
+        track = null;
+        playingKey = null;
+        showMics();
     }
 
     private static void set(TextView view, String text) {

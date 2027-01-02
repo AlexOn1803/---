@@ -1,4 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BT Мікрофон</string>
+
+    <string name="type_builtin">Вбудований мікрофон</string>
+    <string name="type_bluetooth">Bluetooth</string>
+    <string name="type_ble">Bluetooth LE</string>
+    <string name="type_wired">Дротова гарнітура</string>
+    <string name="type_usb">USB</string>
+    <string name="type_line">Лінійний вхід</string>
+    <string name="place_bottom">Нижній мікрофон</string>
+    <string name="place_back">Задній мікрофон</string>
+    <string name="place_top">Верхній мікрофон</string>
+    <string name="place_front">Передній мікрофон</string>
 </resources>

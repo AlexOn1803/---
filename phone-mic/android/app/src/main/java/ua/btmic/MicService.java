@@ -12,9 +12,7 @@ import android.bluetooth.BluetoothServerSocket;
 import android.bluetooth.BluetoothSocket;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
-import android.media.AudioFormat;
-import android.media.AudioRecord;
-import android.media.MediaRecorder;
+import android.media.AudioDeviceInfo;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -55,6 +53,8 @@ public class MicService extends Service {
     static volatile boolean running;
     static volatile boolean connected;
     static volatile boolean muted;
+    /** Mic.key() вибраного мікрофона, "" = вибирає телефон. Можна міняти під час передачі. */
+    static volatile String micKey = "";
     static volatile int level;
     static volatile String status = "";
 
@@ -62,8 +62,16 @@ public class MicService extends Service {
     private volatile Closeable current;
     private Thread worker;
     private PowerManager.WakeLock wakeLock;
-    private int rate;
+    private volatile String pcName = "ПК";
+    int rate;
     private boolean voice;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        wakeLock = getSystemService(PowerManager.class)
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "btmic:stream");
+    }
 
     @Override
     public IBinder onBind(Intent intent) {
@@ -90,8 +98,6 @@ public class MicService extends Service {
             startForeground(NOTIFICATION_ID, notification());
         }
 
-        wakeLock = getSystemService(PowerManager.class)
-                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "btmic:stream");
         running = true;
         worker = new Thread(this::serve, "btmic-server");
         worker.start();
@@ -112,6 +118,7 @@ public class MicService extends Service {
     /** Цикл: чекаємо на ПК → передаємо звук → після розриву чекаємо знову. */
     private void serve() {
         BluetoothAdapter adapter = getSystemService(BluetoothManager.class).getAdapter();
+        String problem = "";
         while (!stopping) {
             BluetoothSocket socket = null;
             try {
@@ -120,7 +127,7 @@ public class MicService extends Service {
                     Thread.sleep(1500);
                     continue;
                 }
-                setStatus("Чекаю на підключення ПК…");
+                setStatus(problem + "Чекаю на підключення ПК…");
                 try (BluetoothServerSocket server =
                              adapter.listenUsingRfcommWithServiceRecord("BtMic", SERVICE_UUID)) {
                     current = server;
@@ -130,15 +137,17 @@ public class MicService extends Service {
                 current = socket;
                 if (stopping) break;
                 String name = socket.getRemoteDevice().getName();
+                pcName = name == null ? "ПК" : name;
                 connected = true;
-                setStatus("Підключено: " + (name == null ? "ПК" : name));
+                setStatus("Підключено: " + pcName);
                 stream(socket.getOutputStream());
             } catch (InterruptedException e) {
                 break;
             } catch (Exception e) {
                 if (stopping) break;
                 Log.w(TAG, "connection ended", e);
-                setStatus(e instanceof MicException ? e.getMessage() : "З'єднання розірвано");
+                problem = (e instanceof MicInput.MicException ? e.getMessage() : "З'єднання розірвано") + "\n";
+                setStatus(problem.trim());
                 try {
                     Thread.sleep(1000);
                 } catch (InterruptedException ie) {
@@ -152,71 +161,111 @@ public class MicService extends Service {
         }
     }
 
-    private void stream(OutputStream out) throws IOException, InterruptedException {
+    /**
+     * Пише звук у Bluetooth. Мікрофоном керує окремий потік, тому під час зміни
+     * мікрофона з'єднання живе: ПК тим часом отримує тишу.
+     */
+    void stream(OutputStream out) throws IOException, InterruptedException {
+        out.write(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                .put("BTM1".getBytes(StandardCharsets.US_ASCII)).putInt(rate).putInt(0).array());
         int chunkBytes = rate * CHUNK_MS / 1000 * 2;
-        int min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-        if (min <= 0) throw new MicException("Телефон не підтримує цю якість, вибери іншу");
-
-        AudioRecord record = new AudioRecord(
-                voice ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC,
-                rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                Math.max(min, chunkBytes * 4));
-        ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(QUEUE_CHUNKS);
-        Thread reader = null;
+        Capture capture = new Capture(chunkBytes);
+        Thread thread = new Thread(capture, "btmic-capture");
         wakeLock.acquire();
         try {
-            if (record.getState() != AudioRecord.STATE_INITIALIZED) {
-                throw new MicException("Не вдалося відкрити мікрофон");
-            }
-            record.startRecording();
-            if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
-                throw new MicException("Мікрофон зайнятий іншою програмою");
-            }
-            out.write(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
-                    .put("BTM1".getBytes(StandardCharsets.US_ASCII)).putInt(rate).putInt(0).array());
-
-            reader = new Thread(() -> capture(record, chunkBytes, queue), "btmic-capture");
-            reader.start();
+            thread.start();
+            int emptyMs = 0;
             while (!stopping) {
-                byte[] chunk = queue.poll(2, TimeUnit.SECONDS);
-                if (chunk == null) throw new MicException("Мікрофон перестав відповідати");
+                byte[] chunk = capture.queue.poll(100, TimeUnit.MILLISECONDS);
+                if (capture.error != null) throw new MicInput.MicException(capture.error);
+                if (chunk != null) {
+                    emptyMs = 0;
+                } else if (capture.opening) {
+                    chunk = new byte[chunkBytes * (100 / CHUNK_MS)];
+                } else if ((emptyMs += 100) >= 2000) {
+                    throw new MicInput.MicException("Мікрофон перестав відповідати");
+                } else {
+                    continue;
+                }
                 out.write(chunk);
             }
         } finally {
-            if (reader != null) {
-                reader.interrupt();
-                // read() повертається щонайдовше за один шматок, тож чекаємо недовго
-                try {
-                    reader.join(1000);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
+            capture.stopped = true;
+            try {
+                thread.join(3000); // щоб наступне з'єднання застало мікрофон вільним
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-            record.release();
             wakeLock.release();
         }
     }
 
-    private static void capture(AudioRecord record, int chunkBytes, ArrayBlockingQueue<byte[]> queue) {
-        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
-        while (!Thread.currentThread().isInterrupted()) {
-            byte[] chunk = new byte[chunkBytes];
-            int n = 0;
-            while (n < chunkBytes) {
-                int r = record.read(chunk, n, chunkBytes - n);
-                if (r <= 0) return; // відправник помітить порожню чергу
-                n += r;
+    /** Читає вибраний мікрофон і відкриває інший, щойно змінився вибір. */
+    private final class Capture implements Runnable {
+        final ArrayBlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(QUEUE_CHUNKS);
+        private final int chunkBytes;
+        volatile boolean stopped;
+        volatile boolean opening = true;
+        volatile String error;
+
+        Capture(int chunkBytes) {
+            this.chunkBytes = chunkBytes;
+        }
+
+        @Override
+        public void run() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_AUDIO);
+            while (!stopped) {
+                String key = micKey;
+                opening = true;
+                level = 0;
+                try {
+                    capture(key);
+                } catch (MicInput.MicException | RuntimeException e) {
+                    if (stopped || !key.equals(micKey)) continue; // перервано навмисно
+                    Log.w(TAG, "microphone failed", e);
+                    error = e instanceof MicInput.MicException
+                            ? e.getMessage() : "Не вдалося відкрити мікрофон";
+                    return;
+                }
             }
-            if (muted) {
-                chunk = new byte[chunkBytes]; // тиша, щоб з'єднання не обривалося
+        }
+
+        private void capture(String key) throws MicInput.MicException {
+            Mic mic = null;
+            if (!key.isEmpty()) {
+                mic = Mic.find(MicService.this, key);
+                if (mic == null) throw new MicInput.MicException("Вибраний мікрофон не підключено");
             }
-            level = peak(chunk);
-            while (!queue.offer(chunk)) queue.poll();
+            try (MicInput input = new MicInput(MicService.this, mic, rate, voice,
+                    () -> stopped || !key.equals(micKey))) {
+                opening = false;
+                int graceChunks = input.routeTimeoutMs() / CHUNK_MS;
+                String shown = null;
+                for (int i = 0; !stopped && key.equals(micKey); i++) {
+                    byte[] chunk = new byte[chunkBytes];
+                    input.read(chunk, chunkBytes);
+                    if (muted) chunk = new byte[chunkBytes]; // тиша, щоб з'єднання не обривалося
+                    level = peak(chunk);
+                    while (!queue.offer(chunk)) queue.poll();
+
+                    // Телефон може проігнорувати вибір або перемкнутися сам: показуємо правду.
+                    if (i % 25 != 0) continue;
+                    AudioDeviceInfo now = input.routed();
+                    if (now == null || (i < graceChunks && !input.isRoutedRight())) continue;
+                    String text = Mic.describe(MicService.this, now);
+                    if (!input.isRoutedRight()) text += " (телефон не дав вибраний)";
+                    if (!text.equals(shown)) {
+                        shown = text;
+                        setStatus("Підключено: " + pcName + "\nЗвук: " + text);
+                    }
+                }
+            }
         }
     }
 
     /** Пікова гучність 0..100. */
-    private static int peak(byte[] pcm) {
+    static int peak(byte[] pcm) {
         int max = 0;
         for (int i = 0; i + 1 < pcm.length; i += 2) {
             max = Math.max(max, Math.abs((pcm[i] & 0xff) | (pcm[i + 1] << 8)));
@@ -252,12 +301,6 @@ public class MicService extends Service {
         try {
             c.close();
         } catch (IOException ignored) {
-        }
-    }
-
-    private static final class MicException extends IOException {
-        MicException(String message) {
-            super(message);
         }
     }
 }
